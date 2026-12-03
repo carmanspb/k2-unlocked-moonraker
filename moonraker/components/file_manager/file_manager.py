@@ -66,6 +66,9 @@ WATCH_FLAGS = iFlags.CREATE | iFlags.DELETE | iFlags.MODIFY \
 class FileManager:
     def __init__(self, config: ConfigHelper) -> None:
         self.server = config.get_server()
+        self.enable_klipper_reference_roots = config.getboolean(
+            "enable_klipper_reference_roots", True
+        )
         self.event_loop = self.server.get_event_loop()
         self.reserved_paths: Dict[str, Tuple[pathlib.Path, bool]] = {}
         self.full_access_roots: Set[str] = set()
@@ -192,15 +195,16 @@ class FileManager:
         str_paths = "\n".join([f"{k}: {v}" for k, v in paths.items()])
         logging.debug(f"\nUpdating Fixed Paths:\n{str_paths}")
 
-        # Register path for example configs
+        # Reserve the Klipper source tree even if its reference files are hidden.
         klipper_path = paths.get('klipper_path', None)
         if klipper_path is not None:
             self.reserved_paths.pop("klipper", None)
             self.add_reserved_path("klipper", klipper_path)
-            example_cfg_path = os.path.join(klipper_path, "config")
-            self.register_directory("config_examples", example_cfg_path)
-            docs_path = os.path.join(klipper_path, "docs")
-            self.register_directory("docs", docs_path)
+            if self.enable_klipper_reference_roots:
+                self.register_directory(
+                    "config_examples", os.path.join(klipper_path, "config")
+                )
+                self.register_directory("docs", os.path.join(klipper_path, "docs"))
 
         # Register log path
         log_file = paths.get('log_file')
