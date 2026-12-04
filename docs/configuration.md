@@ -161,6 +161,10 @@ enable_inotify_warnings: True
 #   to add a duplicate watch or when inotify encounters an error.  On some
 #   file systems inotify may not work as expected, this gives users the
 #   option to suppress warnings when necessary.  The default is True.
+enable_klipper_reference_roots: True
+#   When enabled, Moonraker serves Klipper's example configs and documentation
+#   as read-only file roots. Set this to False for a trimmed Klipper install
+#   that omits those directories. The default is True.
 enable_config_write_access: True
 #   When enabled the configuration folder is writable over the API.  Some
 #   installations, such as those in public areas, may wish to lock out
