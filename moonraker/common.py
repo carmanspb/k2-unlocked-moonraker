@@ -12,6 +12,7 @@ import re
 import inspect
 import dataclasses
 import time
+from collections import deque
 from enum import Enum, Flag, auto
 from abc import ABCMeta, abstractmethod
 from .utils import Sentinel
@@ -341,7 +342,7 @@ class BaseRemoteConnection(APITransport):
         self.is_closed: bool = False
         self.queue_busy: bool = False
         self.pending_responses: Dict[int, Future] = {}
-        self.message_buf: List[Union[bytes, str]] = []
+        self.message_buf: deque[Union[bytes, str]] = deque()
         self._connected_time: float = 0.
         self._identified: bool = False
         self._client_data: Dict[str, str] = {
@@ -453,11 +454,11 @@ class BaseRemoteConnection(APITransport):
 
     async def _write_messages(self):
         if self.is_closed:
-            self.message_buf = []
+            self.message_buf.clear()
             self.queue_busy = False
             return
         while self.message_buf:
-            msg = self.message_buf.pop(0)
+            msg = self.message_buf.popleft()
             await self.write_to_socket(msg)
         self.queue_busy = False
 
