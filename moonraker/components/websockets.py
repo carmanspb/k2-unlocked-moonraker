@@ -274,7 +274,7 @@ class WebSocket(WebSocketHandler, BaseRemoteConnection):
         self.__class__.connection_count -= 1
         kconn: Klippy = self.server.lookup_component("klippy_connection")
         kconn.remove_subscription(self)
-        self.message_buf = []
+        self.message_buf.clear()
         now = self.eventloop.get_loop_time()
         pong_elapsed = now - self.last_pong_time
         for resp in self.pending_responses.values():
