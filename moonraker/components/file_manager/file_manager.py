@@ -2558,9 +2558,9 @@ class MetadataStorage:
 
     async def _process_metadata_update(self) -> None:
         while self.pending_requests:
-            fname, (path_info, mevt) = \
-                list(self.pending_requests.items())[0]
+            fname, (path_info, mevt) = next(iter(self.pending_requests.items()))
             if self._has_valid_data(fname, path_info):
+                self.pending_requests.pop(fname)
                 mevt.set()
                 continue
             ufp_path: Optional[str] = path_info.get('ufp_path', None)
