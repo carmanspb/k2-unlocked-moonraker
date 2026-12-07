@@ -25,7 +25,7 @@ jobs:
 
   lint-python-code:
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build == 'true')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v3
