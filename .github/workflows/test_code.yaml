@@ -16,7 +16,7 @@ jobs:
     outputs:
       build: ${{ steps.changes.outputs.build }}
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -28,7 +28,7 @@ jobs:
     if: always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build == 'true')
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: weibullguy/python-lint-plus@v1.12.0
         with:
           python-root-list: "moonraker scripts"
