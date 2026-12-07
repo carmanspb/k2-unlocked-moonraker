@@ -1,0 +1,19 @@
+name: Build component candidate payload
+description: Assemble the existing component payload without publishing a release
+inputs:
+  version:
+    description: Selected release tag
+    required: true
+runs:
+  using: composite
+  steps:
+  - name: Assemble Moonraker host payload
+    env:
+      RELEASE_TAG: ${{ inputs.version }}
+    run: |
+      mkdir -p payload/runtime release-assets
+      git archive HEAD moonraker scripts LICENSE pyproject.toml | tar -x -C payload/runtime
+      cp packaging/k2-moonraker.init payload/
+      printf '%s\n' "$RELEASE_TAG" > payload/runtime/moonraker/.version
+      tar -C payload -czf release-assets/k2-unlocked-moonraker.tar.gz .
+    shell: bash
