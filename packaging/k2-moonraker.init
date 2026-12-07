@@ -1,0 +1,41 @@
+#!/sbin/openrc-run
+
+description="K2 Unlocked Moonraker API"
+
+# Optional overrides in /etc/conf.d/k2-moonraker. Keep paths space-free.
+: "${moonraker_data:=/mnt/UDISK/.k2-unlocked/printer_data}"
+: "${moonraker_runtime:=/run/k2-unlocked/moonraker}"
+: "${moonraker_logs:=$moonraker_data/logs/moonraker}"
+: "${moonraker_python:=/usr/lib/k2-unlocked/venvs/moonraker/bin/python}"
+: "${moonraker_entry:=/usr/lib/k2-unlocked/moonraker/moonraker/moonraker.py}"
+: "${moonraker_config:=$moonraker_data/config/printer/moonraker/moonraker.conf}"
+
+command="$moonraker_python"
+command_args="$moonraker_entry -d $moonraker_data -c $moonraker_config -l $moonraker_logs/moonraker.log -u $moonraker_runtime/moonraker.sock"
+command_user="moonraker:moonraker"
+umask="0027"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=3
+respawn_period=60
+retry="TERM/10/KILL/2"
+
+depend() {
+    need k2-application-settings
+    after k2-klipper
+}
+
+start_pre() {
+    if ! mountpoint -q /mnt/UDISK; then
+        eerror "Mount persistent storage at /mnt/UDISK before starting Moonraker."
+        return 1
+    fi
+    if [ ! -x "$command" ] || [ ! -r "$moonraker_entry" ] || [ ! -s "$moonraker_config" ]; then
+        eerror "Moonraker requires its Python environment, $moonraker_entry and $moonraker_config."
+        return 1
+    fi
+
+    mkdir -p "${moonraker_runtime%/*}" "${moonraker_logs%/*}" || return 1
+    checkpath --directory --mode 0750 --owner "$command_user" "$moonraker_runtime" || return 1
+    checkpath --directory --mode 0750 --owner "$command_user" "$moonraker_logs"
+}
