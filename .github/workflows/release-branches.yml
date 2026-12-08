@@ -1,0 +1,31 @@
+name: Release branch checks
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  branches:
+    name: Release branches / Check promotion source
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify the pull request source
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [[ "$BASE_BRANCH" == main ]]; then
+            if [[ "$HEAD_BRANCH" != develop || "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+              echo "::error::Promote develop from this repository into main."
+              exit 1
+            fi
+          elif [[ "$BASE_BRANCH" != develop ]]; then
+            echo "::error::Unexpected release branch."
+            exit 1
+          fi
