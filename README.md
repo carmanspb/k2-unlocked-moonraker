@@ -1,43 +1,20 @@
+![K2 Unlocked](https://raw.githubusercontent.com/carmanspb/k2-unlocked/main/assets/banner.png)
 
-#  Moonraker - API Web Server for Klipper
+<h1 align="center"> K2 Unlocked • Moonraker </h1>
 
-Moonraker is a Python 3 based web server that exposes APIs with which
-client applications may use to interact with the 3D printing firmware
-[Klipper](https://github.com/KevinOConnor/klipper). Communication between
-the Klippy host and Moonraker is done over a Unix Domain Socket.  Tornado
-is used to provide Moonraker's server functionality.
+Adaptation and improvements of mainstream Moonraker for [K2 Unlocked](https://github.com/carmanspb/k2-unlocked).
 
-Documentation for users and developers can be found on
-[Read the Docs](https://moonraker.readthedocs.io/en/latest/).
+This repository is a fork of [upstream Moonracker](https://github.com/Arksine/moonraker).
 
-### Clients
+## Affiliation
+K2 Unlocked  is an independent open-source project for Creality K2 printers.
+Creality has no affiliation with K2 Unlocked and does not endorse it.
+K2 Unlocked does not bundle proprietary Creality code, scripts, or binaries.
+The printer's controllers and MCUs continue to run the Creality firmware already installed on them.
 
-Note that Moonraker does not come bundled with a client, you will need to
-install one.  The following clients are currently available:
+## License
 
-- [Mainsail](https://github.com/mainsail-crew/mainsail) by [Mainsail-Crew](https://github.com/mainsail-crew)
-- [Fluidd](https://github.com/fluidd-core/fluidd) by Cadriel
-- [KlipperScreen](https://github.com/jordanruthe/KlipperScreen) by jordanruthe
-- [mooncord](https://github.com/eliteSchwein/mooncord) by eliteSchwein
+Klipper-derived code is distributed under the **GNU GPLv3**. See
+[COPYING](COPYING) and individual source files for copyright and licensing
+details.
 
-### Raspberry Pi Images
-
-Moonraker is available pre-installed with the following Raspberry Pi images:
-
-- [MainsailOS](https://github.com/mainsail-crew/MainsailOS) by [Mainsail-Crew](https://github.com/mainsail-crew)
-  - Includes Klipper, Moonraker, and Mainsail
-- [FluiddPi](https://github.com/fluidd-core/FluiddPi) by Cadriel
-  - Includes Klipper, Moonraker, and Fluidd
-
-### Docker Containers
-
-The following projects deploy Moonraker via Docker:
-
-- [prind](https://github.com/mkuf/prind) by mkuf
-  - A suite of containers which allow you to run Klipper in
-    Docker.  Includes support for OctoPrint and Moonraker.
-
-### Changes
-
-Please refer to the [changelog](https://moonraker.readthedocs.io/en/latest/changelog)
-for a list of notable changes to Moonraker.
