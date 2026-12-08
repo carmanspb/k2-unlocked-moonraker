@@ -1,20 +1,55 @@
 # CI for code style and application tests
 
 name: test-code
-on: [push, pull_request]
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: moonraker-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changes:
+    name: Check build inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        uses: carmanspb/k2-unlocked-package-feed/.github/actions/build-changes@ad492d52bcbd45eae2b3511604d1023654824ae1
+        with:
+          ignored-paths: |
+            .github/workflows/*
+            .github/rulesets/*
+            .github/actions/prepare-candidate-payload/*
+            .github/ISSUE_TEMPLATE/*
+            .github/CODEOWNERS
+            .github/pull_request_template.md
+            release-metadata.json
+
   lint-python-code:
+    needs: changes
+    if: always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.build == 'true')
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v3
-      - uses: weibullguy/python-lint-plus@v1.12.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-root-list: "moonraker scripts"
-          virtual-env: "python-lint-plus"
-          python-version: "3.10"
-          use-flake8: true
-          flake8-version: "==6.1.0"
-          use-mypy: true
-          mypy-version: "==1.5.1"
-          extra-flake8-options: "--ignore=E226,E301,E302,E303,W503,W504 --max-line-length=88 --max-doc-length=88"
-          extra-mypy-options: "--ignore-missing-imports --follow-imports=silent"
+          python-version: '3.10'
+          cache: pip
+          cache-dependency-path: .github/workflows/test_code.yaml
+      - name: Install pinned lint tools
+        run: python -m pip install 'flake8==6.1.0' 'mypy==1.5.1'
+      - name: Run Flake8
+        run: python -m flake8 --ignore=E226,E301,E302,E303,W503,W504 --max-line-length=88 --max-doc-length=88 moonraker scripts
+      - name: Run mypy
+        run: python -m mypy --ignore-missing-imports --follow-imports=silent moonraker scripts
