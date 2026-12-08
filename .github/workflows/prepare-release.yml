@@ -34,7 +34,7 @@ permissions:
 jobs:
   prepare:
     name: Prepare verified component candidate
-    uses: carmanspb/k2-unlocked-package-feed/.github/workflows/prepare-component-candidate.yml@ad492d52bcbd45eae2b3511604d1023654824ae1
+    uses: carmanspb/k2-unlocked-package-feed/.github/workflows/prepare-component-candidate.yml@03ba30edacd704fb87739fc8d92962de4a820632
     with:
       channel: ${{ github.ref_name == 'main' && 'stable' || inputs.channel }}
       force-rebuild: ${{ inputs.force-rebuild }}
