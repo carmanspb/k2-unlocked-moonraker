@@ -8,12 +8,14 @@ description="K2 Unlocked Moonraker API"
 : "${moonraker_logs:=$moonraker_data/logs/moonraker}"
 : "${moonraker_python:=/usr/lib/k2-unlocked/venvs/moonraker/bin/python}"
 : "${moonraker_entry:=/usr/lib/k2-unlocked/moonraker/moonraker/moonraker.py}"
-: "${moonraker_config:=$moonraker_data/config/printer/moonraker/moonraker.conf}"
+: "${moonraker_config:=$moonraker_data/config/moonraker.conf}"
+: "${TMPDIR:=$moonraker_data/upload-tmp}"
+export TMPDIR
 
 command="$moonraker_python"
 command_args="$moonraker_entry -d $moonraker_data -c $moonraker_config -l $moonraker_logs/moonraker.log -u $moonraker_runtime/moonraker.sock"
 command_user="moonraker:moonraker"
-umask="0027"
+umask="0007"
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=3
@@ -35,6 +37,10 @@ start_pre() {
         return 1
     fi
 
+    if [ ! -d "$TMPDIR" ] || [ -L "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; then
+        eerror "Moonraker upload directory is unavailable: $TMPDIR"
+        return 1
+    fi
     mkdir -p "${moonraker_runtime%/*}" "${moonraker_logs%/*}" || return 1
     checkpath --directory --mode 0750 --owner "$command_user" "$moonraker_runtime" || return 1
     checkpath --directory --mode 0750 --owner "$command_user" "$moonraker_logs"
