@@ -328,6 +328,8 @@ GET /machine/system_info
 |                   | DBus.  When DBus is available this is preferable to the CLI provider. |^
 | `supervisord_cli` | System management and monitoring is performed using supervisord over  |
 |                   | the command line.                                                     |^
+| `openrc`          | K2 OpenRC service state and actions are provided by the restricted    |
+|                   | K2 System service socket.                                             |^
 { #system-provider-desc }
 ///
 

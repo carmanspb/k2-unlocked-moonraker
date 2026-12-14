@@ -20,6 +20,7 @@ import distro
 import tempfile
 import getpass
 import configparser
+import json
 from ..confighelper import FileSourceWrapper
 from ..utils import source_info, cansocket, sysfs_devs, load_system_module
 from ..utils import json_wrapper as jsonw
@@ -112,7 +113,8 @@ class Machine:
             "none": BaseProvider,
             "systemd_cli": SystemdCliProvider,
             "systemd_dbus": SystemdDbusProvider,
-            "supervisord_cli": SupervisordCliProvider
+            "supervisord_cli": SupervisordCliProvider,
+            "openrc": OpenRCProvider
         }
         self.provider_type = config.get('provider', 'systemd_dbus')
         pclass = providers.get(self.provider_type)
@@ -982,6 +984,95 @@ class BaseProvider:
         raw: bool = False
     ) -> Dict[str, Any]:
         return {}
+
+class OpenRCProvider(BaseProvider):
+    """Manage approved OpenRC services through the restricted K2 System API."""
+
+    def __init__(self, config: ConfigHelper) -> None:
+        super().__init__(config)
+        self.socket_path = config.get(
+            "openrc_service_socket", "/run/k2-unlocked/moonraker-services.sock"
+        )
+        self.service_names: List[str] = config.getlist("openrc_services", [])
+
+    def _call_service_api(self, method: str, name: str,
+                          action: Optional[str] = None) -> Dict[str, Any]:
+        params = {"id": name}
+        if action is not None:
+            params["action"] = action
+        request = json.dumps({"version": 1, "method": method,
+                              "params": params}).encode() + b"\n"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(10.)
+            conn.connect(self.socket_path)
+            conn.sendall(request)
+            with conn.makefile("rb") as response:
+                line = response.readline(64 * 1024)
+        if not line.endswith(b"\n"):
+            raise self.server.error("Incomplete OpenRC service response")
+        payload = json.loads(line)
+        if "error" in payload:
+            raise self.server.error(
+                payload["error"].get("message", "OpenRC service error")
+            )
+        result = payload.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("running"), bool):
+            raise self.server.error("Invalid OpenRC service response")
+        return result
+
+    async def initialize(self) -> None:
+        for name in self.service_names:
+            if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) and
+                    pathlib.Path("/etc/init.d", name).is_file() and
+                    (name != "k2-creality-bridge" or
+                     pathlib.Path("/etc/runlevels/default", name).exists())):
+                self.available_services[name] = {
+                    "active_state": "inactive", "sub_state": "stopped"
+                }
+        await self._update_service_status(0, notify=False)
+        pstats: ProcStats = self.server.lookup_component("proc_stats")
+        pstats.register_stat_callback(self._update_service_status)
+
+    async def _update_service_status(self, sequence: int,
+                                     notify: bool = True) -> None:
+        if sequence % 2:
+            return
+        eventloop = self.server.get_event_loop()
+        for name in self.available_services:
+            try:
+                result = await eventloop.run_in_thread(
+                    self._call_service_api, "service.get", name
+                )
+                running = result["running"]
+                state = {"active_state": "active" if running else "inactive",
+                         "sub_state": "running" if running else "stopped"}
+                if self.available_services[name] != state:
+                    self.available_services[name] = state
+                    if notify:
+                        self.server.send_event("machine:service_state_changed",
+                                               {name: state})
+            except Exception:
+                logging.exception("Failed to read OpenRC service %s", name)
+
+    async def do_service_action(self, action: str, service_name: str) -> None:
+        if (action not in ("start", "stop", "restart") or
+                not self.is_service_available(service_name)):
+            raise self.server.error("OpenRC service action not allowed")
+        eventloop = self.server.get_event_loop()
+        await eventloop.run_in_thread(
+            self._call_service_api, "service.set", service_name, action
+        )
+        await self._update_service_status(0)
+
+    async def extract_service_info(
+        self, service_name: str, pid: int,
+        properties: Optional[List[str]] = None, raw: bool = False
+    ) -> Dict[str, Any]:
+        name = ("k2-" + service_name if service_name in ("klipper", "moonraker")
+                else service_name)
+        return {"unit_name": name, "is_default": name == service_name,
+                "manager": "openrc"}
+
 
 class SystemdCliProvider(BaseProvider):
     async def initialize(self) -> None:
