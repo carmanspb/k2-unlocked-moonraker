@@ -141,6 +141,97 @@ class TimelapseComponentContractTests(unittest.TestCase):
             self.assertEqual(command[-3], component.config["snapshoturl"])
             self.assertEqual(result, None)
 
+    def test_render_waits_for_scheduled_and_downloading_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, klippy = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            component.ffmpeg_installed = True
+            component.config.update(enabled=True, previewimage=False)
+            klippy.query_objects = mock.AsyncMock(return_value={})
+            frames = Path(component.temp_dir)
+            callbacks = []
+
+            async def check():
+                downloading = asyncio.Event()
+                finish = asyncio.Event()
+
+                async def download(**kwargs):
+                    frame = frames / "frame000001.jpg"
+                    frame.write_bytes(b"partial")
+                    downloading.set()
+                    await finish.wait()
+                    frame.write_bytes(b"complete")
+                    return True
+
+                async def encode(**kwargs):
+                    self.assertEqual(
+                        (frames / "frame000006.jpg").read_bytes(), b"complete"
+                    )
+                    return True
+
+                shell.build_shell_command.side_effect = [
+                    mock.Mock(run=download), mock.Mock(run=encode)
+                ]
+                with mock.patch.object(timelapse.IOLoop, "current") as loop:
+                    loop.return_value.call_later.side_effect = (
+                        lambda delay, callback: callbacks.append(callback)
+                    )
+                    component.call_newframe(hyperlapse=True)
+                render = asyncio.create_task(component.render())
+                await asyncio.sleep(0)
+                self.assertFalse(render.done())
+                capture = asyncio.create_task(callbacks[-1]())
+                await asyncio.wait_for(downloading.wait(), 1)
+                klippy.query_objects.assert_not_awaited()
+                finish.set()
+                await capture
+                result = await asyncio.wait_for(render, 1)
+                self.assertEqual(result["status"], "success")
+
+            asyncio.run(check())
+
+    def test_failed_capture_discards_partial_frame_and_unblocks_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, _ = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            frame = Path(component.temp_dir, "frame000001.jpg")
+
+            async def fail(**kwargs):
+                frame.write_bytes(b"partial")
+                return False
+
+            shell.build_shell_command.return_value.run = fail
+
+            async def check():
+                with mock.patch.object(timelapse.IOLoop, "current") as loop:
+                    component.call_newframe(hyperlapse=True)
+                    callback = loop.return_value.call_later.call_args.kwargs["callback"]
+                await callback()
+                result = await asyncio.wait_for(component.render(), 1)
+                self.assertEqual(result["status"], "skipped")
+                self.assertFalse(frame.exists())
+                self.assertFalse(component.takingframe)
+
+            asyncio.run(check())
+
+    def test_render_270_degree_camera_with_and_without_vertical_flip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, klippy = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            component.ffmpeg_installed = True
+            component.config.update(rotation=270, duplicatelastframe=0,
+                                    previewimage=False)
+            Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
+            klippy.query_objects = mock.AsyncMock(return_value={})
+            shell.build_shell_command.return_value.run = mock.AsyncMock(
+                return_value=True
+            )
+            for flipped, expected in [(True, "transpose=0"), (False, "transpose=2")]:
+                component.config["flip_y"] = flipped
+                asyncio.run(component.render())
+                args = shlex.split(shell.build_shell_command.call_args.args[0])
+                self.assertEqual(args[args.index("-vf") + 1], expected)
+
     def test_render_releases_running_state_on_preparation_error(self):
         with tempfile.TemporaryDirectory() as directory:
             component, _, _, _, _, klippy = self.make_component(directory)

@@ -44,6 +44,9 @@ class Timelapse:
         self.renderisrunning = False
         self.saveisrunning = False
         self.takingframe = False
+        self.pending_captures = 0
+        self.captures_done = asyncio.Event()
+        self.captures_done.set()
         self.framecount = 0
         self.lastframefile = ""
         self.lastrenderprogress = 0
@@ -417,9 +420,23 @@ class Timelapse:
         # release parked head after park time is passed
         park_time = self.config['park_time']
         ioloop.call_later(delay=park_time, callback=self.release_parkedhead)
-        # capture the frame after stream delay is passed
+        if self.renderisrunning:
+            self.takingframe = False
+            return
+        # Count delayed callbacks too, before the first byte reaches disk.
+        self.pending_captures += 1
+        self.captures_done.clear()
         stream_delay = self.config['stream_delay_compensation']
-        ioloop.call_later(delay=stream_delay, callback=self.newframe)
+        ioloop.call_later(delay=stream_delay, callback=self._capture_frame)
+
+    async def _capture_frame(self) -> None:
+        try:
+            await self.newframe()
+        finally:
+            self.pending_captures -= 1
+            if not self.pending_captures:
+                self.takingframe = False
+                self.captures_done.set()
 
     async def release_parkedhead(self) -> None:
         gcommand = "SET_GCODE_VARIABLE " \
@@ -498,10 +515,13 @@ class Timelapse:
         else:
             logging.info(f"getting newframe failed: {cmd}")
             self.framecount -= 1
+            try:
+                os.remove(self.temp_dir + framefile)
+            except FileNotFoundError:
+                pass
             result.update({'status': 'error'})
 
         self.notify_event(result)
-        self.takingframe = False
 
     async def handle_status_update(self, status: Dict[str, Any]) -> None:
         if 'print_stats' in status:
@@ -521,7 +541,7 @@ class Timelapse:
             # print_started
             # The previous render still reads these frames. Start capturing
             # the next print only after its render has finished.
-            while self.renderisrunning:
+            while self.renderisrunning or self.pending_captures:
                 await asyncio.sleep(0.25)
             if generation != self.print_event_generation:
                 return
@@ -565,6 +585,7 @@ class Timelapse:
         ioloop.spawn_callback(self.saveFramesZip)
 
     async def saveFramesZip(self, webrequest=None):
+        await self.captures_done.wait()
         filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
         self.framecount = len(filelist)
         result = {'action': 'saveframes'}
@@ -610,28 +631,26 @@ class Timelapse:
         ioloop.spawn_callback(self.render)
 
     async def render(self, webrequest=None):
-        filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
-        self.framecount = len(filelist)
         result = {'action': 'render'}
+        if self.renderisrunning:
+            return await self._finish_render(
+                result, "running", "render is already running"
+            )
+        self.renderisrunning = True
+        try:
+            await self.captures_done.wait()
+            filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
+            self.framecount = len(filelist)
+            await self.getWebcamConfig()
 
-        # make sure webcamconfig is uptodate for the rotation/flip feature
-        await self.getWebcamConfig()
-
-        if not filelist:
-            msg = "no frames to render, skip"
-            status = "skipped"
-        elif self.renderisrunning:
-            msg = "render is already running"
-            status = "running"
-        elif not self.ffmpeg_installed:
-            msg = f"{self.ffmpeg_binary_path} not found, please install ffmpeg"
-            status = "error"
-            # cmd = outfile = None
-            logging.info(f"timelapse: {msg}")
-        else:
-            self.renderisrunning = True
-            try:
-
+            if not filelist:
+                msg = "no frames to render, skip"
+                status = "skipped"
+            elif not self.ffmpeg_installed:
+                msg = f"{self.ffmpeg_binary_path} not found, please install ffmpeg"
+                status = "error"
+                logging.info(f"timelapse: {msg}")
+            else:
                 # get printed filename
                 kresult = await self.klippy_apis.query_objects(
                     {'print_stats': None})
@@ -680,10 +699,10 @@ class Timelapse:
                     filterParam = " -vf 'transpose=1'"
                 elif self.config['rotation'] == 180:
                     filterParam = " -vf 'hflip,vflip'"
-                elif self.config['rotation'] == 270:
-                    filterParam = " -vf 'transpose=2'"
                 elif self.config['rotation'] == 270 and self.config['flip_y']:
                     filterParam = " -vf 'transpose=0'"
+                elif self.config['rotation'] == 270:
+                    filterParam = " -vf 'transpose=2'"
                 elif self.config['rotation'] > 0:
                     pi = 3.141592653589793
                     rot = str(self.config['rotation']*(pi/180))
@@ -800,8 +819,11 @@ class Timelapse:
                             os.remove(dupe)
                         except OSError as err:
                             logging.info(f"remove duplicate failed: {err}")
-            finally:
-                self.renderisrunning = False
+        finally:
+            self.renderisrunning = False
+        return await self._finish_render(result, status, msg)
+
+    async def _finish_render(self, result, status, msg):
 
         # log and notify ws
         logging.info(msg)
