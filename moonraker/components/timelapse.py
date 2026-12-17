@@ -57,6 +57,7 @@ class Timelapse:
         self.byrendermacro = False
         self.hyperlapserunning = False
         self.printing = False
+        self.frame_job: str | None = None
         self.print_event_generation = 0
         self.resume_after_pause = False
         self.noWebcamDb = False
@@ -377,12 +378,15 @@ class Timelapse:
         generation = self.print_event_generation
         await self.setgcodevariables()
         status: dict[str, Any] = await self.klippy_apis.query_objects(
-            {"print_stats": ["state"]}, default={}
+            {"print_stats": ["state", "filename"]}, default={}
         )
         if generation != self.print_event_generation:
             return
         # A continuing print won't emit File selected again. Keep its frames.
-        state = status.get("print_stats", {}).get("state")
+        stats = status.get("print_stats", {})
+        state = stats.get("state")
+        if state in ("printing", "paused") and self.frame_job is None:
+            self.frame_job = os.path.basename(stats.get("filename", ""))
         self.resume_after_pause = state == "paused"
         self.printing = state == "printing"
         if (
@@ -576,6 +580,13 @@ class Timelapse:
                 return
             self.cleanup()
             self.printing = True
+            try:
+                job = await self._current_job()
+            except self.server.error:
+                job = ""
+            if generation != self.print_event_generation:
+                return
+            self.frame_job = job
 
             # start hyperlapse if mode is set
             if self.config['mode'] == "hyperlapse":
@@ -600,6 +611,16 @@ class Timelapse:
                     ioloop = IOLoop.current()
                     ioloop.spawn_callback(self.render)
 
+    async def _current_job(self) -> str:
+        status = await self.klippy_apis.query_objects({"print_stats": ["filename"]})
+        return os.path.basename(status.get("print_stats", {}).get("filename", ""))
+
+    async def _frame_job_name(self) -> str:
+        # Frames recovered without a selection event may lack job metadata.
+        if self.frame_job is None:
+            return await self._current_job()
+        return self.frame_job
+
     @staticmethod
     def _frame_number(path: str) -> int:
         return int(os.path.basename(path)[5:-4])
@@ -619,6 +640,7 @@ class Timelapse:
         for filepath in self._frame_files():
             os.remove(filepath)
         self.framecount = 0
+        self.frame_job = None
         self.lastframefile = ""
 
     def call_saveFramesZip(self) -> None:
@@ -637,11 +659,7 @@ class Timelapse:
             if not filelist:
                 return {**result, 'status': 'skipped'}
 
-            # get printed filename
-            kresult = await self.klippy_apis.query_objects(
-                {'print_stats': None})
-            pstats = kresult.get("print_stats", {})
-            gcodefilename = pstats.get("filename", "").split("/")[-1]
+            gcodefilename = await self._frame_job_name()
 
             # prepare output filename
             now = datetime.now()
@@ -712,11 +730,7 @@ class Timelapse:
                 status = "error"
                 logging.info(f"timelapse: {msg}")
             else:
-                # get printed filename
-                kresult = await self.klippy_apis.query_objects(
-                    {'print_stats': None})
-                pstats = kresult.get("print_stats", {})
-                gcodefilename = pstats.get("filename", "").split("/")[-1]
+                gcodefilename = await self._frame_job_name()
 
                 # prepare output filename
                 now = datetime.now()

@@ -27,6 +27,7 @@ class TimelapseComponentContractTests(unittest.TestCase):
         files = mock.Mock()
         shell = mock.Mock()
         klippy = mock.Mock()
+        klippy.query_objects = mock.AsyncMock(return_value={})
         server.lookup_component.side_effect = {
             "klippy_apis": klippy,
             "database": database,
@@ -398,6 +399,40 @@ class TimelapseComponentContractTests(unittest.TestCase):
             asyncio.run(check())
             self.assertEqual((frames / "frame000001.jpg").read_text(), "2")
             self.assertEqual((frames / "frame000002.jpg").read_text(), "3")
+
+    def test_deferred_outputs_keep_the_captured_job_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, klippy = self.make_component(directory)
+            component.config.update(mode="layermacro", previewimage=False)
+            component.ffmpeg_installed = True
+            component.getWebcamConfig = mock.AsyncMock()
+            self.simulate_encoder(shell)
+
+            async def check():
+                klippy.query_objects.return_value = {
+                    "print_stats": {"filename": "jobs/first part.gcode"}
+                }
+                await component.handle_gcode_response("File selected")
+                Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
+                component.captures_done.clear()
+                render = asyncio.create_task(component.render())
+                archive = asyncio.create_task(component.saveFramesZip())
+                await asyncio.sleep(0)
+                klippy.query_objects.return_value = {
+                    "print_stats": {"filename": "second.gcode"}
+                }
+                start = asyncio.create_task(component.handle_gcode_response(
+                    "File selected"
+                ))
+                await asyncio.sleep(0)
+                component.captures_done.set()
+                video, saved = await asyncio.gather(render, archive)
+                await asyncio.wait_for(start, 1)
+                self.assertEqual(video["printfile"], "first part.gcode")
+                self.assertIn("first part.gcode", video["filename"])
+                self.assertIn("first part.gcode", saved["zipfile"])
+
+            asyncio.run(check())
 
     def test_new_print_waits_for_archive_and_archive_can_retry(self):
         with tempfile.TemporaryDirectory() as directory:
