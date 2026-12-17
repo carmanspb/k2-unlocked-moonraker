@@ -250,6 +250,67 @@ class TimelapseComponentContractTests(unittest.TestCase):
 
             asyncio.run(check())
 
+    def test_reconnect_only_resumes_enabled_hyperlapse_without_cleanup(self):
+        for state, enabled, mode, resume in [
+            ("printing", True, "hyperlapse", True),
+            ("standby", True, "hyperlapse", False),
+            ("printing", False, "hyperlapse", False),
+            ("printing", True, "layermacro", False),
+        ]:
+            with (
+                self.subTest(state=state, enabled=enabled, mode=mode),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                component, _, _, _, _, klippy = self.make_component(directory)
+                component.config.update(enabled=enabled, mode=mode)
+                frame = Path(component.temp_dir, "frame000001.jpg")
+                frame.write_bytes(b"original")
+                klippy.run_gcode = mock.AsyncMock()
+                klippy.query_objects = mock.AsyncMock(return_value={
+                    "print_stats": {"state": state}
+                })
+                asyncio.run(component.handle_klippy_ready())
+                self.assertEqual(component.printing, state == "printing")
+                self.assertEqual(component.hyperlapserunning, resume)
+                self.assertEqual(frame.read_bytes(), b"original")
+                action = "START" if resume else "STOP"
+                self.assertIn("ACTION=" + action, klippy.run_gcode.call_args.args[0])
+
+    def test_reconnect_while_paused_waits_for_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, klippy = self.make_component(directory)
+            klippy.query_objects = mock.AsyncMock(return_value={
+                "print_stats": {"state": "paused"}
+            })
+            klippy.run_gcode = mock.AsyncMock()
+
+            async def check():
+                await component.handle_klippy_ready()
+                self.assertFalse(component.hyperlapserunning)
+                await component.handle_status_update({
+                    "print_stats": {"state": "printing"}
+                })
+                self.assertTrue(component.hyperlapserunning)
+
+            asyncio.run(check())
+
+    def test_cancel_during_ready_query_prevents_stale_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, klippy = self.make_component(directory)
+            klippy.run_gcode = mock.AsyncMock()
+
+            async def query(*args, **kwargs):
+                await component.handle_status_update({
+                    "print_stats": {"state": "cancelled"}
+                })
+                return {"print_stats": {"state": "printing"}}
+
+            klippy.query_objects = mock.AsyncMock(side_effect=query)
+            asyncio.run(component.handle_klippy_ready())
+            klippy.query_objects.assert_awaited_once()
+            self.assertFalse(component.printing)
+            self.assertFalse(component.hyperlapserunning)
+
     def test_restart_resumes_after_highest_existing_frame(self):
         with tempfile.TemporaryDirectory() as directory:
             frames = Path(directory, "frames")

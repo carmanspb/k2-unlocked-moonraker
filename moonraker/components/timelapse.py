@@ -58,6 +58,7 @@ class Timelapse:
         self.hyperlapserunning = False
         self.printing = False
         self.print_event_generation = 0
+        self.resume_after_pause = False
         self.noWebcamDb = False
 
         self.confighelper = confighelper
@@ -373,11 +374,24 @@ class Timelapse:
         return self.config
 
     async def handle_klippy_ready(self) -> None:
-        ioloop = IOLoop.current()
-        ioloop.spawn_callback(self.setgcodevariables)
-
-        ioloop = IOLoop.current()
-        ioloop.spawn_callback(self.stop_hyperlapse)
+        generation = self.print_event_generation
+        await self.setgcodevariables()
+        status: dict[str, Any] = await self.klippy_apis.query_objects(
+            {"print_stats": ["state"]}, default={}
+        )
+        if generation != self.print_event_generation:
+            return
+        # A continuing print won't emit File selected again. Keep its frames.
+        state = status.get("print_stats", {}).get("state")
+        self.resume_after_pause = state == "paused"
+        self.printing = state == "printing"
+        if (
+            self.printing and self.config['enabled']
+            and self.config['mode'] == "hyperlapse"
+        ):
+            await self.start_hyperlapse()
+        else:
+            await self.stop_hyperlapse()
 
     async def setgcodevariables(self) -> None:
         gcommand = "_SET_TIMELAPSE_SETUP " \
@@ -472,7 +486,8 @@ class Timelapse:
             except self.server.error:
                 msg = f"Error executing GCode {gcommand}"
                 logging.exception(msg)
-            self.hyperlapserunning = True
+            else:
+                self.hyperlapserunning = self.printing
         else:
             logging.info("WARNING: Blocked start of Hyperlapse, because "
                          f"hyperlapse_cycle ({hyperlapse_cycle}s) is smaller "
@@ -537,12 +552,20 @@ class Timelapse:
 
     async def handle_status_update(self, status: Dict[str, Any]) -> None:
         state = status.get("print_stats", {}).get("state")
-        if state in ("cancelled", "error"):
+        if state == "printing" and self.resume_after_pause:
+            self.resume_after_pause = False
+            self.printing = True
+            if self.config['enabled'] and self.config['mode'] == "hyperlapse":
+                await self.start_hyperlapse()
+        elif state in ("cancelled", "error"):
+            self.resume_after_pause = False
             self.print_event_generation += 1
             self.printing = False
             IOLoop.current().spawn_callback(self.stop_hyperlapse)
 
     async def handle_gcode_response(self, gresponse: str) -> None:
+        if gresponse in ("File selected", "Done printing file"):
+            self.resume_after_pause = False
         if gresponse == "File selected":
             self.print_event_generation += 1
             generation = self.print_event_generation
