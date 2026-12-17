@@ -126,6 +126,30 @@ class TimelapseComponentContractTests(unittest.TestCase):
             component.cleanup.assert_not_called()
             self.assertFalse(component.printing)
 
+    def test_print_error_stops_hyperlapse_and_invalidates_waiting_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, klippy = self.make_component(directory)
+            component.printing = component.hyperlapserunning = True
+            component.renderisrunning = True
+            component.cleanup = mock.Mock()
+            klippy.run_gcode = mock.AsyncMock()
+
+            async def check():
+                start = asyncio.create_task(component.handle_gcode_response(
+                    "File selected"
+                ))
+                await asyncio.sleep(0)
+                await component.handle_status_update({"print_stats": {"state": "error"}})
+                component.renderisrunning = False
+                await asyncio.wait_for(start, 1)
+                await asyncio.sleep(0)
+
+            asyncio.run(check())
+            component.cleanup.assert_not_called()
+            self.assertFalse(component.printing)
+            self.assertFalse(component.hyperlapserunning)
+            klippy.run_gcode.assert_awaited_once_with("HYPERLAPSE ACTION=STOP")
+
     def test_frame_capture_quotes_path_and_snapshot_url(self):
         with tempfile.TemporaryDirectory(prefix="Bob's frames ") as directory:
             component, _, _, _, shell, _ = self.make_component(directory)
@@ -301,7 +325,7 @@ class TimelapseComponentContractTests(unittest.TestCase):
 
             asyncio.run(check())
 
-    def test_render_270_degree_camera_with_and_without_vertical_flip(self):
+    def test_render_combines_camera_rotation_and_flips(self):
         with tempfile.TemporaryDirectory() as directory:
             component, _, _, _, shell, klippy = self.make_component(directory)
             component.getWebcamConfig = mock.AsyncMock()
@@ -313,8 +337,15 @@ class TimelapseComponentContractTests(unittest.TestCase):
             shell.build_shell_command.return_value.run = mock.AsyncMock(
                 return_value=True
             )
-            for flipped, expected in [(True, "transpose=0"), (False, "transpose=2")]:
-                component.config["flip_y"] = flipped
+            for rotation, horizontal, vertical, expected in [
+                (270, False, True, "transpose=0"),
+                (270, False, False, "transpose=2"),
+                (90, True, False, "transpose=1,hflip"),
+                (270, True, True, "transpose=0,hflip"),
+                (180, True, False, "vflip"),
+            ]:
+                component.config.update(rotation=rotation, flip_x=horizontal,
+                                        flip_y=vertical)
                 asyncio.run(component.render())
                 args = shlex.split(shell.build_shell_command.call_args.args[0])
                 self.assertEqual(args[args.index("-vf") + 1], expected)

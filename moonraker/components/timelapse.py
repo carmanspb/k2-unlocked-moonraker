@@ -7,6 +7,7 @@
 # Modified for K2 Unlocked, 2026-12-16: package defaults and capture safety fixes.
 from __future__ import annotations
 import logging
+import math
 import os
 import glob
 import re
@@ -531,15 +532,11 @@ class Timelapse:
         self.notify_event(result)
 
     async def handle_status_update(self, status: Dict[str, Any]) -> None:
-        if 'print_stats' in status:
-            printstats = status['print_stats']
-            if 'state' in printstats:
-                state = printstats['state']
-                if state == 'cancelled':
-                    self.print_event_generation += 1
-                    self.printing = False
-                    ioloop = IOLoop.current()
-                    ioloop.spawn_callback(self.stop_hyperlapse)
+        state = status.get("print_stats", {}).get("state")
+        if state in ("cancelled", "error"):
+            self.print_event_generation += 1
+            self.printing = False
+            IOLoop.current().spawn_callback(self.stop_hyperlapse)
 
     async def handle_gcode_response(self, gresponse: str) -> None:
         if gresponse == "File selected":
@@ -630,6 +627,28 @@ class Timelapse:
 
         return result
 
+    def _camera_filter(self) -> str:
+        rotation = self.config['rotation']
+        horizontal = self.config['flip_x']
+        vertical = self.config['flip_y']
+        filters = []
+        if rotation in (90, 270):
+            # Transpose can apply the vertical flip in the same pass.
+            if rotation == 90:
+                filters.append("transpose=3" if vertical else "transpose=1")
+            else:
+                filters.append("transpose=0" if vertical else "transpose=2")
+            vertical = False
+        elif rotation == 180:
+            horizontal, vertical = not horizontal, not vertical
+        elif rotation:
+            filters.append(f"rotate={math.radians(rotation)}")
+        if horizontal:
+            filters.append("hflip")
+        if vertical:
+            filters.append("vflip")
+        return " -vf " + shlex.quote(",".join(filters)) if filters else ""
+
     def call_render(self, byrendermacro=False) -> None:
         self.byrendermacro = byrendermacro
         ioloop = IOLoop.current()
@@ -692,28 +711,7 @@ class Timelapse:
                 else:
                     fps = self.config['output_framerate']
 
-                # apply rotation
-                filterParam = ""
-                if self.config['rotation'] == 90 and self.config['flip_y']:
-                    filterParam = " -vf 'transpose=3'"
-                elif self.config['rotation'] == 90:
-                    filterParam = " -vf 'transpose=1'"
-                elif self.config['rotation'] == 180:
-                    filterParam = " -vf 'hflip,vflip'"
-                elif self.config['rotation'] == 270 and self.config['flip_y']:
-                    filterParam = " -vf 'transpose=0'"
-                elif self.config['rotation'] == 270:
-                    filterParam = " -vf 'transpose=2'"
-                elif self.config['rotation'] > 0:
-                    pi = 3.141592653589793
-                    rot = str(self.config['rotation']*(pi/180))
-                    filterParam = " -vf 'rotate=" + rot + "'"
-                elif self.config['flip_x'] and self.config['flip_y']:
-                    filterParam = " -vf 'hflip,vflip'"
-                elif self.config['flip_x']:
-                    filterParam = " -vf 'hflip'"
-                elif self.config['flip_y']:
-                    filterParam = " -vf 'vflip'"
+                filterParam = self._camera_filter()
 
                 # build shell command
                 cmd = self.ffmpeg_binary_path \
@@ -788,7 +786,7 @@ class Timelapse:
                         # apply rotation previewimage if needed
                         if filterParam or self.config['extraoutputparams']:
                             cmd = self.ffmpeg_binary_path \
-                                + " -i " + shlex.quote(previewFilePath) \
+                                + " -i " + shlex.quote(previewSrc) \
                                 + filterParam \
                                 + " -an" \
                                 + " " + self.config['extraoutputparams'] \
