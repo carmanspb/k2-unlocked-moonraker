@@ -778,7 +778,7 @@ class Timelapse:
 
                 # run the command
                 shell_cmd: SCMDComp = self.server.lookup_component('shell_command')
-                self.notify_event(result)
+                self.notify_event(result.copy())
                 cmdstatus = False
                 try:
                     scmd = shell_cmd.build_shell_command(cmd, self.ffmpeg_cb)
@@ -789,24 +789,31 @@ class Timelapse:
                 except Exception:
                     logging.exception(f"Error running cmd '{cmd}'")
 
-                # check success
-                if cmdstatus:
-                    status = "success"
-                    msg = f"Rendering Video successful: {outfile}.mp4"
+                if not cmdstatus:
+                    status = "error"
+                    msg = f"Rendering Video failed: {cmd} : {self.lastcmdreponse}"
                     result.update({
-                        'filename': f"{outfile}.mp4",
-                        'printfile': gcodefilename
+                        'cmd': cmd,
+                        'cmdresponse': self.lastcmdreponse
                     })
-                    # result.pop("framecount")
+                else:
                     result.pop("settings")
-
-                    # move finished output file to output directory
                     try:
                         shutil.move(self.temp_dir + outfile + ".mp4",
                                     self.out_dir + outfile + ".mp4")
                     except OSError as err:
-                        logging.info(f"moving output file failed: {err}")
+                        status = "error"
+                        msg = "Could not save video to the recordings directory"
+                        logging.info(f"{msg}: {err}")
+                    else:
+                        status = "success"
+                        msg = f"Rendering Video successful: {outfile}.mp4"
 
+                if status == "success":
+                    result.update({
+                        'filename': f"{outfile}.mp4",
+                        'printfile': gcodefilename
+                    })
                     # copy image preview
                     if self.config['previewimage']:
                         previewFile = f"{outfile}.jpg"
@@ -841,13 +848,6 @@ class Timelapse:
                             except Exception:
                                 logging.exception(f"Error running cmd '{cmd}'")
 
-                else:
-                    status = "error"
-                    msg = f"Rendering Video failed: {cmd} : {self.lastcmdreponse}"
-                    result.update({
-                        'cmd': cmd,
-                        'cmdresponse': self.lastcmdreponse
-                    })
 
         finally:
             for duplicate in self.render_duplicates:

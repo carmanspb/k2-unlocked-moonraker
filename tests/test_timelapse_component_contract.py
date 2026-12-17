@@ -68,6 +68,34 @@ class TimelapseComponentContractTests(unittest.TestCase):
             self.assertEqual(result["snapshoturl"], original)
             database.insert_item.assert_not_called()
 
+    def simulate_encoder(self, shell):
+        async def encode(**kwargs):
+            args = shlex.split(shell.build_shell_command.call_args.args[0])
+            Path(args[-2]).write_bytes(b"video")
+            return True
+
+        shell.build_shell_command.return_value.run = encode
+
+    def test_failed_move_reports_error_and_keeps_encoded_video(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, server, _, _, shell, klippy = self.make_component(directory)
+            component.ffmpeg_installed = True
+            component.getWebcamConfig = mock.AsyncMock()
+            component.config["previewimage"] = True
+            Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
+            klippy.query_objects = mock.AsyncMock(return_value={})
+            self.simulate_encoder(shell)
+            with mock.patch.object(timelapse.shutil, "move", side_effect=OSError("full")):
+                result = asyncio.run(component.render())
+            self.assertEqual(result["status"], "error")
+            self.assertNotIn("filename", result)
+            self.assertNotIn("previewimage", result)
+            self.assertEqual(server.send_event.call_args.args[-1], result)
+            self.assertEqual(next(Path(component.temp_dir).glob("*.mp4")).read_bytes(),
+                             b"video")
+            self.assertFalse(list(Path(component.out_dir).iterdir()))
+            self.assertFalse(component.renderisrunning)
+
     def test_render_quotes_filename_and_releases_running_state(self):
         with tempfile.TemporaryDirectory() as directory:
             component, _, _, _, shell, klippy = self.make_component(directory)
@@ -78,9 +106,7 @@ class TimelapseComponentContractTests(unittest.TestCase):
             klippy.query_objects = mock.AsyncMock(return_value={
                 "print_stats": {"filename": "Bob's part.gcode"}
             })
-            shell.build_shell_command.return_value.run = mock.AsyncMock(
-                return_value=True
-            )
+            self.simulate_encoder(shell)
             result = asyncio.run(component.render())
             command = shell.build_shell_command.call_args.args[0]
             self.assertIn("Bob's part.gcode", shlex.split(command)[-2])
@@ -189,6 +215,8 @@ class TimelapseComponentContractTests(unittest.TestCase):
                     return True
 
                 async def encode(**kwargs):
+                    args = shlex.split(shell.build_shell_command.call_args.args[0])
+                    Path(args[-2]).write_bytes(b"video")
                     saved = await component.saveFramesZip()
                     with ZipFile(Path(component.out_dir, saved["zipfile"])) as archive:
                         self.assertEqual(archive.namelist(), ["frame000001.jpg"])
@@ -415,9 +443,7 @@ class TimelapseComponentContractTests(unittest.TestCase):
                                     previewimage=False)
             Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
             klippy.query_objects = mock.AsyncMock(return_value={})
-            shell.build_shell_command.return_value.run = mock.AsyncMock(
-                return_value=True
-            )
+            self.simulate_encoder(shell)
             for rotation, horizontal, vertical, expected in [
                 (270, False, True, "transpose=0"),
                 (270, False, False, "transpose=2"),
