@@ -1,6 +1,8 @@
 """Check that the packaged time-lapse component exposes the touchscreen API."""
 
 import configparser
+import asyncio
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,34 +12,37 @@ from moonraker.components import timelapse
 
 
 class TimelapseComponentContractTests(unittest.TestCase):
-    def test_default_config_registers_recordings_and_settings(self):
+    def make_component(self, directory):
         config_path = Path(__file__).resolve().parents[1] / "packaging/moonraker.conf"
         defaults = configparser.ConfigParser()
         defaults.read(config_path)
         self.assertIn("timelapse", defaults)
         values = defaults["timelapse"]
         self.assertEqual(values["mode"], "hyperlapse")
+        config = mock.Mock()
+        server = config.get_server.return_value
+        database = mock.Mock()
+        database.get_item.side_effect = lambda _ns, _key, default: default
+        files = mock.Mock()
+        shell = mock.Mock()
+        klippy = mock.Mock()
+        server.lookup_component.side_effect = {
+            "klippy_apis": klippy,
+            "database": database,
+            "file_manager": files,
+            "shell_command": shell,
+        }.get
+        settings = dict(values)
+        settings["output_path"] = str(Path(directory) / "recordings")
+        settings["frame_path"] = str(Path(directory) / "frames")
+        config.get.side_effect = lambda key, default=None: settings.get(key, default)
+        config.getboolean.side_effect = lambda key, default=False: default
+        config.get_options.return_value = settings.keys()
+        return timelapse.load_component(config), server, database, files, shell, klippy
 
+    def test_default_config_registers_recordings_and_settings(self):
         with tempfile.TemporaryDirectory() as directory:
-            config = mock.Mock()
-            server = config.get_server.return_value
-            database = mock.Mock()
-            database.get_item.side_effect = lambda _ns, _key, default: default
-            files = mock.Mock()
-            server.lookup_component.side_effect = {
-                "klippy_apis": mock.Mock(),
-                "database": database,
-                "file_manager": files,
-            }.get
-            settings = dict(values)
-            settings["output_path"] = str(Path(directory) / "recordings")
-            settings["frame_path"] = str(Path(directory) / "frames")
-            config.get.side_effect = lambda key, default=None: settings.get(key, default)
-            config.getboolean.side_effect = lambda key, default=False: default
-            config.get_options.return_value = settings.keys()
-
-            component = timelapse.load_component(config)
-
+            component, server, _, files, _, _ = self.make_component(directory)
             self.assertEqual(component.config["mode"], "hyperlapse")
             root, path = files.register_directory.call_args_list[0].args
             self.assertEqual(root, "timelapse")
@@ -47,6 +52,62 @@ class TimelapseComponentContractTests(unittest.TestCase):
             server.register_endpoint.assert_any_call(
                 "/machine/timelapse/settings", ["GET", "POST"], component.webrequest_settings
             )
+
+    def test_snapshot_url_post_cannot_replace_the_configured_camera(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, database, _, _, _ = self.make_component(directory)
+            original = component.config["snapshoturl"]
+            request = mock.Mock()
+            request.get_action.return_value = "POST"
+            request.get_args.return_value = {"snapshoturl": "http://other-camera"}
+            result = asyncio.run(component.webrequest_settings(request))
+            self.assertEqual(result["snapshoturl"], original)
+            database.insert_item.assert_not_called()
+
+    def test_render_quotes_filename_and_releases_running_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, klippy = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            component.ffmpeg_installed = True
+            component.config.update(duplicatelastframe=0, previewimage=False)
+            Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
+            klippy.query_objects = mock.AsyncMock(return_value={
+                "print_stats": {"filename": "Bob's part.gcode"}
+            })
+            shell.build_shell_command.return_value.run = mock.AsyncMock(return_value=True)
+            result = asyncio.run(component.render())
+            command = shell.build_shell_command.call_args.args[0]
+            self.assertIn("Bob's part.gcode", shlex.split(command)[-2])
+            self.assertEqual(result["status"], "success")
+            self.assertFalse(component.renderisrunning)
+
+    def test_new_print_waits_for_prior_render_before_clearing_frames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, _ = self.make_component(directory)
+            component.renderisrunning = True
+            component.cleanup = mock.Mock()
+
+            async def check():
+                with mock.patch.object(timelapse.IOLoop, "current"):
+                    task = asyncio.create_task(component.handle_gcode_response("File selected"))
+                    await asyncio.sleep(0)
+                    component.cleanup.assert_not_called()
+                    component.renderisrunning = False
+                    await asyncio.wait_for(task, timeout=1)
+
+            asyncio.run(check())
+            component.cleanup.assert_called_once()
+
+    def test_render_releases_running_state_on_preparation_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, klippy = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            component.ffmpeg_installed = True
+            Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
+            klippy.query_objects = mock.AsyncMock(side_effect=RuntimeError("status unavailable"))
+            with self.assertRaisesRegex(RuntimeError, "status unavailable"):
+                asyncio.run(component.render())
+            self.assertFalse(component.renderisrunning)
 
 
 if __name__ == "__main__":

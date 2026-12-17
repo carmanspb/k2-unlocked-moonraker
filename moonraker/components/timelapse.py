@@ -4,12 +4,14 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 # Source: https://github.com/mainsail-crew/moonraker-timelapse/blob/c7fff11e542b95e0e15b8bb1443cea8159ac0274/component/timelapse.py  # noqa: E501,W505
+# Modified for K2 Unlocked, 2026-12-16: package defaults and capture safety fixes.
 from __future__ import annotations
 import logging
 import os
 import glob
 import re
 import shutil
+import shlex
 import asyncio
 from datetime import datetime
 from tornado.ioloop import IOLoop
@@ -306,6 +308,7 @@ class Timelapse:
                     if setting == "snapshoturl":
                         logging.debug(
                             "snapshoturl cannot be changed via webrequest")
+                        continue
                     elif settingtype == str:
                         settingvalue = webrequest.get(setting)
                     elif settingtype == bool:
@@ -511,6 +514,10 @@ class Timelapse:
     async def handle_gcode_response(self, gresponse: str) -> None:
         if gresponse == "File selected":
             # print_started
+            # The previous render still reads these frames. Start capturing
+            # the next print only after its render has finished.
+            while self.renderisrunning:
+                await asyncio.sleep(0.25)
             self.cleanup()
             self.printing = True
 
@@ -615,176 +622,178 @@ class Timelapse:
             logging.info(f"timelapse: {msg}")
         else:
             self.renderisrunning = True
-
-            # get printed filename
-            kresult = await self.klippy_apis.query_objects(
-                {'print_stats': None})
-            pstats = kresult.get("print_stats", {})
-            gcodefilename = pstats.get("filename", "").split("/")[-1]
-
-            # prepare output filename
-            now = datetime.now()
-            date_time = now.strftime(self.config['time_format_code'])
-            inputfiles = self.temp_dir + "frame%6d.jpg"
-            outfile = f"timelapse_{gcodefilename}_{date_time}"
-
-            # dublicate last frame
-            duplicates = []
-            if self.config['duplicatelastframe'] > 0:
-                lastframe = filelist[-1:][0]
-
-                for i in range(self.config['duplicatelastframe']):
-                    nextframe = str(self.framecount + i + 1).zfill(6)
-                    duplicate = "frame" + nextframe + ".jpg"
-                    duplicatePath = self.temp_dir + duplicate
-                    duplicates.append(duplicatePath)
-                    try:
-                        shutil.copy(lastframe, duplicatePath)
-                    except OSError as err:
-                        logging.info(f"duplicating last frame failed: {err}")
-
-                # update Filelist
-                filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
-                self.framecount = len(filelist)
-
-            # variable framerate
-            if self.config['variable_fps']:
-                fps = int(self.framecount / self.config['targetlength'])
-                fps = max(min(fps,
-                              self.config['variable_fps_max']),
-                          self.config['variable_fps_min'])
-            else:
-                fps = self.config['output_framerate']
-
-            # apply rotation
-            filterParam = ""
-            if self.config['rotation'] == 90 and self.config['flip_y']:
-                filterParam = " -vf 'transpose=3'"
-            elif self.config['rotation'] == 90:
-                filterParam = " -vf 'transpose=1'"
-            elif self.config['rotation'] == 180:
-                filterParam = " -vf 'hflip,vflip'"
-            elif self.config['rotation'] == 270:
-                filterParam = " -vf 'transpose=2'"
-            elif self.config['rotation'] == 270 and self.config['flip_y']:
-                filterParam = " -vf 'transpose=0'"
-            elif self.config['rotation'] > 0:
-                pi = 3.141592653589793
-                rot = str(self.config['rotation']*(pi/180))
-                filterParam = " -vf 'rotate=" + rot + "'"
-            elif self.config['flip_x'] and self.config['flip_y']:
-                filterParam = " -vf 'hflip,vflip'"
-            elif self.config['flip_x']:
-                filterParam = " -vf 'hflip'"
-            elif self.config['flip_y']:
-                filterParam = " -vf 'vflip'"
-
-            # build shell command
-            cmd = self.ffmpeg_binary_path \
-                + " -r " + str(fps) \
-                + " -i '" + inputfiles + "'" \
-                + filterParam \
-                + " -threads 2 -g 5" \
-                + " -crf " + str(self.config['constant_rate_factor']) \
-                + " -vcodec libx264" \
-                + " -pix_fmt " + self.config['pixelformat'] \
-                + " -an" \
-                + " " + self.config['extraoutputparams'] \
-                + " '" + self.temp_dir + outfile + ".mp4' -y"
-
-            # log and notify ws
-            logging.info(f"start FFMPEG: {cmd}")
-            result.update({
-                'status': 'started',
-                'framecount': str(self.framecount),
-                'settings': {
-                    'framerate': fps,
-                    'crf': self.config['constant_rate_factor'],
-                    'pixelformat': self.config['pixelformat']
-                }
-            })
-
-            # run the command
-            shell_cmd: SCMDComp = self.server.lookup_component('shell_command')
-            self.notify_event(result)
-            scmd = shell_cmd.build_shell_command(cmd, self.ffmpeg_cb)
             try:
-                cmdstatus = await scmd.run(verbose=True,
-                                           log_complete=False,
-                                           timeout=9999999999,
-                                           )
-            except Exception:
-                logging.exception(f"Error running cmd '{cmd}'")
 
-            # check success
-            if cmdstatus:
-                status = "success"
-                msg = f"Rendering Video successful: {outfile}.mp4"
-                result.update({
-                    'filename': f"{outfile}.mp4",
-                    'printfile': gcodefilename
-                })
-                # result.pop("framecount")
-                result.pop("settings")
+                # get printed filename
+                kresult = await self.klippy_apis.query_objects(
+                    {'print_stats': None})
+                pstats = kresult.get("print_stats", {})
+                gcodefilename = pstats.get("filename", "").split("/")[-1]
 
-                # move finished output file to output directory
-                try:
-                    shutil.move(self.temp_dir + outfile + ".mp4",
-                                self.out_dir + outfile + ".mp4")
-                except OSError as err:
-                    logging.info(f"moving output file failed: {err}")
+                # prepare output filename
+                now = datetime.now()
+                date_time = now.strftime(self.config['time_format_code'])
+                inputfiles = self.temp_dir + "frame%6d.jpg"
+                outfile = f"timelapse_{gcodefilename}_{date_time}"
 
-                # copy image preview
-                if self.config['previewimage']:
-                    previewFile = f"{outfile}.jpg"
-                    previewFilePath = self.out_dir + previewFile
-                    previewSrc = filelist[-1:][0]
-                    try:
-                        shutil.copy(previewSrc, previewFilePath)
-                    except OSError as err:
-                        logging.info(f"copying preview image failed: {err}")
-                    else:
-                        result.update({
-                            'previewimage': previewFile
-                        })
+                # dublicate last frame
+                duplicates = []
+                if self.config['duplicatelastframe'] > 0:
+                    lastframe = filelist[-1:][0]
 
-                    # apply rotation previewimage if needed
-                    if filterParam or self.config['extraoutputparams']:
-                        cmd = self.ffmpeg_binary_path \
-                            + " -i '" + previewFilePath + "'" \
-                            + filterParam \
-                            + " -an" \
-                            + " " + self.config['extraoutputparams'] \
-                            + " '" + previewFilePath + "' -y"
-
-                        logging.info(f"Rotate preview image cmd: {cmd}")
-
-                        scmd = shell_cmd.build_shell_command(cmd)
+                    for i in range(self.config['duplicatelastframe']):
+                        nextframe = str(self.framecount + i + 1).zfill(6)
+                        duplicate = "frame" + nextframe + ".jpg"
+                        duplicatePath = self.temp_dir + duplicate
+                        duplicates.append(duplicatePath)
                         try:
-                            cmdstatus = await scmd.run(verbose=True,
-                                                       log_complete=False,
-                                                       timeout=9999999999,
-                                                       )
-                        except Exception:
-                            logging.exception(f"Error running cmd '{cmd}'")
+                            shutil.copy(lastframe, duplicatePath)
+                        except OSError as err:
+                            logging.info(f"duplicating last frame failed: {err}")
 
-            else:
-                status = "error"
-                msg = f"Rendering Video failed: {cmd} : {self.lastcmdreponse}"
+                    # update Filelist
+                    filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
+                    self.framecount = len(filelist)
+
+                # variable framerate
+                if self.config['variable_fps']:
+                    fps = int(self.framecount / self.config['targetlength'])
+                    fps = max(min(fps,
+                                  self.config['variable_fps_max']),
+                              self.config['variable_fps_min'])
+                else:
+                    fps = self.config['output_framerate']
+
+                # apply rotation
+                filterParam = ""
+                if self.config['rotation'] == 90 and self.config['flip_y']:
+                    filterParam = " -vf 'transpose=3'"
+                elif self.config['rotation'] == 90:
+                    filterParam = " -vf 'transpose=1'"
+                elif self.config['rotation'] == 180:
+                    filterParam = " -vf 'hflip,vflip'"
+                elif self.config['rotation'] == 270:
+                    filterParam = " -vf 'transpose=2'"
+                elif self.config['rotation'] == 270 and self.config['flip_y']:
+                    filterParam = " -vf 'transpose=0'"
+                elif self.config['rotation'] > 0:
+                    pi = 3.141592653589793
+                    rot = str(self.config['rotation']*(pi/180))
+                    filterParam = " -vf 'rotate=" + rot + "'"
+                elif self.config['flip_x'] and self.config['flip_y']:
+                    filterParam = " -vf 'hflip,vflip'"
+                elif self.config['flip_x']:
+                    filterParam = " -vf 'hflip'"
+                elif self.config['flip_y']:
+                    filterParam = " -vf 'vflip'"
+
+                # build shell command
+                cmd = self.ffmpeg_binary_path \
+                    + " -r " + str(fps) \
+                    + " -i " + shlex.quote(inputfiles) \
+                    + filterParam \
+                    + " -threads 2 -g 5" \
+                    + " -crf " + str(self.config['constant_rate_factor']) \
+                    + " -vcodec libx264" \
+                    + " -pix_fmt " + self.config['pixelformat'] \
+                    + " -an" \
+                    + " " + self.config['extraoutputparams'] \
+                    + " " + shlex.quote(self.temp_dir + outfile + ".mp4") + " -y"
+
+                # log and notify ws
+                logging.info(f"start FFMPEG: {cmd}")
                 result.update({
-                    'cmd': cmd,
-                    'cmdresponse': self.lastcmdreponse
+                    'status': 'started',
+                    'framecount': str(self.framecount),
+                    'settings': {
+                        'framerate': fps,
+                        'crf': self.config['constant_rate_factor'],
+                        'pixelformat': self.config['pixelformat']
+                    }
                 })
 
-            self.renderisrunning = False
+                # run the command
+                shell_cmd: SCMDComp = self.server.lookup_component('shell_command')
+                self.notify_event(result)
+                cmdstatus = False
+                try:
+                    scmd = shell_cmd.build_shell_command(cmd, self.ffmpeg_cb)
+                    cmdstatus = await scmd.run(verbose=True,
+                                               log_complete=False,
+                                               timeout=9999999999,
+                                               )
+                except Exception:
+                    logging.exception(f"Error running cmd '{cmd}'")
 
-            # cleanup duplicates
-            if duplicates:
-                for dupe in duplicates:
+                # check success
+                if cmdstatus:
+                    status = "success"
+                    msg = f"Rendering Video successful: {outfile}.mp4"
+                    result.update({
+                        'filename': f"{outfile}.mp4",
+                        'printfile': gcodefilename
+                    })
+                    # result.pop("framecount")
+                    result.pop("settings")
+
+                    # move finished output file to output directory
                     try:
-                        os.remove(dupe)
+                        shutil.move(self.temp_dir + outfile + ".mp4",
+                                    self.out_dir + outfile + ".mp4")
                     except OSError as err:
-                        logging.info(f"remove duplicate failed: {err}")
+                        logging.info(f"moving output file failed: {err}")
+
+                    # copy image preview
+                    if self.config['previewimage']:
+                        previewFile = f"{outfile}.jpg"
+                        previewFilePath = self.out_dir + previewFile
+                        previewSrc = filelist[-1:][0]
+                        try:
+                            shutil.copy(previewSrc, previewFilePath)
+                        except OSError as err:
+                            logging.info(f"copying preview image failed: {err}")
+                        else:
+                            result.update({
+                                'previewimage': previewFile
+                            })
+
+                        # apply rotation previewimage if needed
+                        if filterParam or self.config['extraoutputparams']:
+                            cmd = self.ffmpeg_binary_path \
+                                + " -i " + shlex.quote(previewFilePath) \
+                                + filterParam \
+                                + " -an" \
+                                + " " + self.config['extraoutputparams'] \
+                                + " " + shlex.quote(previewFilePath) + " -y"
+
+                            logging.info(f"Rotate preview image cmd: {cmd}")
+
+                            scmd = shell_cmd.build_shell_command(cmd)
+                            try:
+                                cmdstatus = await scmd.run(verbose=True,
+                                                           log_complete=False,
+                                                           timeout=9999999999,
+                                                           )
+                            except Exception:
+                                logging.exception(f"Error running cmd '{cmd}'")
+
+                else:
+                    status = "error"
+                    msg = f"Rendering Video failed: {cmd} : {self.lastcmdreponse}"
+                    result.update({
+                        'cmd': cmd,
+                        'cmdresponse': self.lastcmdreponse
+                    })
+
+                # cleanup duplicates
+                if duplicates:
+                    for dupe in duplicates:
+                        try:
+                            os.remove(dupe)
+                        except OSError as err:
+                            logging.info(f"remove duplicate failed: {err}")
+            finally:
+                self.renderisrunning = False
 
         # log and notify ws
         logging.info(msg)
