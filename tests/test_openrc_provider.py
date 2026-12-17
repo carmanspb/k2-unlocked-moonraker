@@ -1,7 +1,9 @@
 import asyncio
+import configparser
 import json
 import socket
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -64,8 +66,13 @@ def test_openrc_rejects_invalid_response(tmp_path):
         call_provider(tmp_path, b'{"result":{"running":"yes"}}\n')
 
 
-def test_openrc_shows_optional_bridge_only_when_enabled(monkeypatch):
-    names = ["k2-camera", "k2-creality-bridge", "k2-klipper", "k2-moonraker"]
+@pytest.mark.parametrize("missing", [None, "k2-creality-bridge", "k2-print-watch"])
+def test_openrc_shows_installed_services_without_boot_links(monkeypatch, missing):
+    packaged = configparser.ConfigParser(strict=False)
+    packaged.read(Path(__file__).parents[1] / "packaging" / "moonraker.conf")
+    names = packaged["machine"]["openrc_services"].split()
+    expected = {"k2-camera", "k2-creality-bridge", "k2-klipper",
+                "k2-moonraker", "k2-print-watch"}
     server = Mock()
     config = Mock()
     config.get_server.return_value = server
@@ -74,22 +81,14 @@ def test_openrc_shows_optional_bridge_only_when_enabled(monkeypatch):
     config.get.return_value = "/tmp/service.sock"
     provider = OpenRCProvider(config)
 
-    def exists(path):
-        return str(path) != "/etc/runlevels/default/k2-creality-bridge"
+    def installed(path):
+        return path.parent == Path("/etc/init.d") and path.name != missing
 
-    monkeypatch.setattr("pathlib.Path.is_file", lambda path: True)
-    monkeypatch.setattr("pathlib.Path.exists", exists)
+    monkeypatch.setattr(Path, "is_file", installed)
+    monkeypatch.setattr(Path, "exists", lambda path: False)
     provider._update_service_status = AsyncMock()
-
-    async def initialize():
-        await provider.initialize()
-
-    # The status callback registration is independent of service discovery.
-    asyncio.run(initialize())
-    assert set(provider.available_services) == set(names) - {"k2-creality-bridge"}
-    monkeypatch.setattr("pathlib.Path.exists", lambda path: True)
-    asyncio.run(initialize())
-    assert set(provider.available_services) == set(names)
+    asyncio.run(provider.initialize())
+    assert set(provider.available_services) == expected - {missing}
 
 
 def test_openrc_reports_k2_instance_names():

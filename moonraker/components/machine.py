@@ -1023,9 +1023,7 @@ class OpenRCProvider(BaseProvider):
     async def initialize(self) -> None:
         for name in self.service_names:
             if (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) and
-                    pathlib.Path("/etc/init.d", name).is_file() and
-                    (name != "k2-creality-bridge" or
-                     pathlib.Path("/etc/runlevels/default", name).exists())):
+                    pathlib.Path("/etc/init.d", name).is_file()):
                 self.available_services[name] = {
                     "active_state": "inactive", "sub_state": "stopped"
                 }
