@@ -47,10 +47,13 @@ class TimelapseComponentContractTests(unittest.TestCase):
             root, path = files.register_directory.call_args_list[0].args
             self.assertEqual(root, "timelapse")
             self.assertEqual(Path(path), Path(directory) / "recordings")
-            self.assertTrue(files.register_directory.call_args_list[0].kwargs["full_access"])
+            self.assertTrue(
+                files.register_directory.call_args_list[0].kwargs["full_access"]
+            )
             self.assertTrue((Path(directory) / "frames").is_dir())
             server.register_endpoint.assert_any_call(
-                "/machine/timelapse/settings", ["GET", "POST"], component.webrequest_settings
+                "/machine/timelapse/settings", ["GET", "POST"],
+                component.webrequest_settings
             )
 
     def test_snapshot_url_post_cannot_replace_the_configured_camera(self):
@@ -74,7 +77,9 @@ class TimelapseComponentContractTests(unittest.TestCase):
             klippy.query_objects = mock.AsyncMock(return_value={
                 "print_stats": {"filename": "Bob's part.gcode"}
             })
-            shell.build_shell_command.return_value.run = mock.AsyncMock(return_value=True)
+            shell.build_shell_command.return_value.run = mock.AsyncMock(
+                return_value=True
+            )
             result = asyncio.run(component.render())
             command = shell.build_shell_command.call_args.args[0]
             self.assertIn("Bob's part.gcode", shlex.split(command)[-2])
@@ -89,7 +94,9 @@ class TimelapseComponentContractTests(unittest.TestCase):
 
             async def check():
                 with mock.patch.object(timelapse.IOLoop, "current"):
-                    task = asyncio.create_task(component.handle_gcode_response("File selected"))
+                    task = asyncio.create_task(
+                        component.handle_gcode_response("File selected")
+                    )
                     await asyncio.sleep(0)
                     component.cleanup.assert_not_called()
                     component.renderisrunning = False
@@ -98,13 +105,51 @@ class TimelapseComponentContractTests(unittest.TestCase):
             asyncio.run(check())
             component.cleanup.assert_called_once()
 
+    def test_completed_print_does_not_restart_after_prior_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, _ = self.make_component(directory)
+            component.renderisrunning = True
+            component.cleanup = mock.Mock()
+
+            async def check():
+                with mock.patch.object(timelapse.IOLoop, "current"):
+                    task = asyncio.create_task(
+                        component.handle_gcode_response("File selected")
+                    )
+                    await asyncio.sleep(0)
+                    await component.handle_gcode_response("Done printing file")
+                    component.renderisrunning = False
+                    await asyncio.wait_for(task, timeout=1)
+
+            asyncio.run(check())
+            component.cleanup.assert_not_called()
+            self.assertFalse(component.printing)
+
+    def test_frame_capture_quotes_path_and_snapshot_url(self):
+        with tempfile.TemporaryDirectory(prefix="Bob's frames ") as directory:
+            component, _, _, _, shell, _ = self.make_component(directory)
+            component.getWebcamConfig = mock.AsyncMock()
+            component.config["snapshoturl"] = "http://camera/frame?name=Bob's part"
+            shell.build_shell_command.return_value.run = mock.AsyncMock(
+                return_value=True
+            )
+            result = asyncio.run(component.newframe())
+            command = shlex.split(shell.build_shell_command.call_args.args[0])
+            self.assertEqual(
+                command[-1], str(Path(component.temp_dir) / "frame000001.jpg")
+            )
+            self.assertEqual(command[-3], component.config["snapshoturl"])
+            self.assertEqual(result, None)
+
     def test_render_releases_running_state_on_preparation_error(self):
         with tempfile.TemporaryDirectory() as directory:
             component, _, _, _, _, klippy = self.make_component(directory)
             component.getWebcamConfig = mock.AsyncMock()
             component.ffmpeg_installed = True
             Path(component.temp_dir, "frame000001.jpg").write_bytes(b"frame")
-            klippy.query_objects = mock.AsyncMock(side_effect=RuntimeError("status unavailable"))
+            klippy.query_objects = mock.AsyncMock(
+                side_effect=RuntimeError("status unavailable")
+            )
             with self.assertRaisesRegex(RuntimeError, "status unavailable"):
                 asyncio.run(component.render())
             self.assertFalse(component.renderisrunning)

@@ -51,6 +51,7 @@ class Timelapse:
         self.byrendermacro = False
         self.hyperlapserunning = False
         self.printing = False
+        self.print_event_generation = 0
         self.noWebcamDb = False
 
         self.confighelper = confighelper
@@ -474,13 +475,14 @@ class Timelapse:
 
         self.framecount += 1
         framefile = "frame" + str(self.framecount).zfill(6) + ".jpg"
-        cmd = "wget " + options + self.config['snapshoturl'] \
-              + " -O " + self.temp_dir + framefile
+        cmd = ("wget " + options + shlex.quote(self.config['snapshoturl'])
+               + " -O " + shlex.quote(self.temp_dir + framefile))
         self.lastframefile = framefile
         logging.debug(f"cmd: {cmd}")
 
         shell_cmd: SCMDComp = self.server.lookup_component('shell_command')
         scmd = shell_cmd.build_shell_command(cmd, None)
+        cmdstatus = False
         try:
             cmdstatus = await scmd.run(timeout=2., verbose=False)
         except Exception:
@@ -507,17 +509,22 @@ class Timelapse:
             if 'state' in printstats:
                 state = printstats['state']
                 if state == 'cancelled':
+                    self.print_event_generation += 1
                     self.printing = False
                     ioloop = IOLoop.current()
                     ioloop.spawn_callback(self.stop_hyperlapse)
 
     async def handle_gcode_response(self, gresponse: str) -> None:
         if gresponse == "File selected":
+            self.print_event_generation += 1
+            generation = self.print_event_generation
             # print_started
             # The previous render still reads these frames. Start capturing
             # the next print only after its render has finished.
             while self.renderisrunning:
                 await asyncio.sleep(0.25)
+            if generation != self.print_event_generation:
+                return
             self.cleanup()
             self.printing = True
 
@@ -527,6 +534,7 @@ class Timelapse:
                 ioloop.spawn_callback(self.start_hyperlapse)
 
         elif gresponse == "Done printing file":
+            self.print_event_generation += 1
             # print_done
             self.printing = False
 
