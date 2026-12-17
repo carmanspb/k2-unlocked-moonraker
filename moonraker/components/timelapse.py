@@ -49,6 +49,8 @@ class Timelapse:
         self.captures_done = asyncio.Event()
         self.captures_done.set()
         self.framecount = 0
+        self.render_frame_count = 0
+        self.render_duplicates: set[str] = set()
         self.lastframefile = ""
         self.lastrenderprogress = 0
         self.lastcmdreponse = ""
@@ -595,7 +597,8 @@ class Timelapse:
         self.saveisrunning = True
         try:
             await self.captures_done.wait()
-            filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
+            frames = glob.glob(self.temp_dir + "frame*.jpg")
+            filelist = sorted(set(frames) - self.render_duplicates)
             if not filelist:
                 return {**result, 'status': 'skipped'}
 
@@ -665,28 +668,24 @@ class Timelapse:
                 inputfiles = self.temp_dir + "frame%6d.jpg"
                 outfile = f"timelapse_{gcodefilename}_{date_time}"
 
-                # dublicate last frame
-                duplicates = []
-                if self.config['duplicatelastframe'] > 0:
-                    lastframe = filelist[-1:][0]
-
-                    for i in range(self.config['duplicatelastframe']):
-                        nextframe = str(self.framecount + i + 1).zfill(6)
-                        duplicate = "frame" + nextframe + ".jpg"
-                        duplicatePath = self.temp_dir + duplicate
-                        duplicates.append(duplicatePath)
-                        try:
-                            shutil.copy(lastframe, duplicatePath)
-                        except OSError as err:
-                            logging.info(f"duplicating last frame failed: {err}")
-
-                    # update Filelist
-                    filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
-                    self.framecount = len(filelist)
+                self.render_frame_count = self.framecount
+                for i in range(self.config['duplicatelastframe']):
+                    nextframe = self.framecount + i + 1
+                    duplicate = self.temp_dir + f"frame{nextframe:06d}.jpg"
+                    if os.path.exists(duplicate):
+                        break
+                    self.render_duplicates.add(duplicate)
+                    try:
+                        shutil.copy(filelist[-1], duplicate)
+                    except OSError as err:
+                        logging.info(f"duplicating last frame failed: {err}")
+                        break
+                    self.render_frame_count += 1
 
                 # variable framerate
                 if self.config['variable_fps']:
-                    fps = int(self.framecount / self.config['targetlength'])
+                    duration = self.config['targetlength']
+                    fps = int(self.render_frame_count / duration)
                     fps = max(min(fps,
                                   self.config['variable_fps_max']),
                               self.config['variable_fps_min'])
@@ -733,7 +732,7 @@ class Timelapse:
                 logging.info(f"start FFMPEG: {cmd}")
                 result.update({
                     'status': 'started',
-                    'framecount': str(self.framecount),
+                    'framecount': str(self.render_frame_count),
                     'settings': {
                         'framerate': fps,
                         'crf': self.config['constant_rate_factor'],
@@ -814,14 +813,13 @@ class Timelapse:
                         'cmdresponse': self.lastcmdreponse
                     })
 
-                # cleanup duplicates
-                if duplicates:
-                    for dupe in duplicates:
-                        try:
-                            os.remove(dupe)
-                        except OSError as err:
-                            logging.info(f"remove duplicate failed: {err}")
         finally:
+            for duplicate in self.render_duplicates:
+                try:
+                    os.remove(duplicate)
+                except OSError as err:
+                    logging.info(f"remove duplicate failed: {err}")
+            self.render_duplicates.clear()
             self.renderisrunning = False
         return await self._finish_render(result, status, msg)
 
@@ -858,7 +856,7 @@ class Timelapse:
             ).group()
         except AttributeError:
             return
-        percent = int(frame) / self.framecount * 100
+        percent = int(frame) / self.render_frame_count * 100
         if percent > 100:
             percent = 100
 

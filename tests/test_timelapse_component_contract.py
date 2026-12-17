@@ -165,6 +165,9 @@ class TimelapseComponentContractTests(unittest.TestCase):
                     return True
 
                 async def encode(**kwargs):
+                    saved = await component.saveFramesZip()
+                    with ZipFile(Path(component.out_dir, saved["zipfile"])) as archive:
+                        self.assertEqual(archive.namelist(), ["frame000001.jpg"])
                     self.assertEqual(
                         (frames / "frame000006.jpg").read_bytes(), b"complete"
                     )
@@ -188,6 +191,14 @@ class TimelapseComponentContractTests(unittest.TestCase):
                 await capture
                 result = await asyncio.wait_for(render, 1)
                 self.assertEqual(result["status"], "success")
+                self.assertEqual(component.framecount, 1)
+                shell.build_shell_command.side_effect = None
+                shell.build_shell_command.return_value.run = mock.AsyncMock(
+                    return_value=True
+                )
+                await component.newframe()
+                args = shlex.split(shell.build_shell_command.call_args.args[0])
+                self.assertEqual(Path(args[-1]), frames / "frame000002.jpg")
 
             asyncio.run(check())
 
