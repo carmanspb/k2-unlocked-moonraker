@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from zipfile import ZipFile
 
 from moonraker.components import timelapse
 
@@ -211,6 +212,81 @@ class TimelapseComponentContractTests(unittest.TestCase):
                 self.assertEqual(result["status"], "skipped")
                 self.assertFalse(frame.exists())
                 self.assertFalse(component.takingframe)
+
+            asyncio.run(check())
+
+    def test_layer_capture_failure_does_not_overwrite_next_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, shell, _ = self.make_component(directory)
+            component.config["mode"] = "layermacro"
+            component.getWebcamConfig = mock.AsyncMock()
+            frames = Path(component.temp_dir)
+            callbacks = []
+
+            async def check():
+                release = asyncio.Event()
+
+                def build(command, callback):
+                    path = Path(shlex.split(command)[-1])
+                    index = shell.build_shell_command.call_count
+
+                    async def run(**kwargs):
+                        if index == 1:
+                            await release.wait()
+                            return False
+                        path.write_text(str(index))
+                        return True
+
+                    return mock.Mock(run=run)
+
+                shell.build_shell_command.side_effect = build
+                with mock.patch.object(timelapse.IOLoop, "current") as loop:
+                    for _ in range(3):
+                        component.call_newframe()
+                        args = loop.return_value.call_later.call_args
+                        callbacks.append(args.kwargs["callback"])
+                first, second = [asyncio.create_task(cb()) for cb in callbacks[:2]]
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.gather(first, second)
+                await callbacks[2]()
+
+            asyncio.run(check())
+            self.assertEqual((frames / "frame000001.jpg").read_text(), "2")
+            self.assertEqual((frames / "frame000002.jpg").read_text(), "3")
+
+    def test_new_print_waits_for_archive_and_archive_can_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            component, _, _, _, _, klippy = self.make_component(directory)
+            frame = Path(component.temp_dir, "frame000001.jpg")
+            frame.write_bytes(b"original")
+            component.config["mode"] = "layermacro"
+
+            async def check():
+                klippy.query_objects = mock.AsyncMock(side_effect=RuntimeError("busy"))
+                with self.assertRaisesRegex(RuntimeError, "busy"):
+                    await component.saveFramesZip()
+                self.assertFalse(component.saveisrunning)
+                release = asyncio.Event()
+
+                async def query(objects):
+                    await release.wait()
+                    return {}
+
+                klippy.query_objects = query
+                archive = asyncio.create_task(component.saveFramesZip())
+                await asyncio.sleep(0)
+                start = asyncio.create_task(component.handle_gcode_response(
+                    "File selected"
+                ))
+                await asyncio.sleep(0)
+                self.assertTrue(frame.exists())
+                release.set()
+                result = await archive
+                await asyncio.wait_for(start, 1)
+                self.assertFalse(frame.exists())
+                with ZipFile(Path(component.out_dir, result["zipfile"])) as saved:
+                    self.assertEqual(saved.read(frame.name), b"original")
 
             asyncio.run(check())
 

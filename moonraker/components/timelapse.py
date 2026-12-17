@@ -44,6 +44,7 @@ class Timelapse:
         self.renderisrunning = False
         self.saveisrunning = False
         self.takingframe = False
+        self.capture_lock = asyncio.Lock()
         self.pending_captures = 0
         self.captures_done = asyncio.Event()
         self.captures_done.set()
@@ -483,7 +484,11 @@ class Timelapse:
         self.hyperlapserunning = False
 
     async def newframe(self) -> None:
-        # make sure webcamconfig is uptodate before grabbing a new frame
+        # A failed download can reuse its number only before the next allocation.
+        async with self.capture_lock:
+            await self._download_frame()
+
+    async def _download_frame(self) -> None:
         await self.getWebcamConfig()
 
         options = ""
@@ -494,7 +499,6 @@ class Timelapse:
         framefile = "frame" + str(self.framecount).zfill(6) + ".jpg"
         cmd = ("wget " + options + shlex.quote(self.config['snapshoturl'])
                + " -O " + shlex.quote(self.temp_dir + framefile))
-        self.lastframefile = framefile
         logging.debug(f"cmd: {cmd}")
 
         shell_cmd: SCMDComp = self.server.lookup_component('shell_command')
@@ -507,6 +511,7 @@ class Timelapse:
 
         result = {'action': 'newframe'}
         if cmdstatus:
+            self.lastframefile = framefile
             result.update({
                 'frame': str(self.framecount),
                 'framefile': framefile,
@@ -538,10 +543,8 @@ class Timelapse:
         if gresponse == "File selected":
             self.print_event_generation += 1
             generation = self.print_event_generation
-            # print_started
-            # The previous render still reads these frames. Start capturing
-            # the next print only after its render has finished.
-            while self.renderisrunning or self.pending_captures:
+            # Keep the previous print's files until all readers and writers finish.
+            while self.renderisrunning or self.saveisrunning or self.pending_captures:
                 await asyncio.sleep(0.25)
             if generation != self.print_event_generation:
                 return
@@ -585,17 +588,16 @@ class Timelapse:
         ioloop.spawn_callback(self.saveFramesZip)
 
     async def saveFramesZip(self, webrequest=None):
-        await self.captures_done.wait()
-        filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
-        self.framecount = len(filelist)
         result = {'action': 'saveframes'}
+        if self.saveisrunning:
+            return {**result, 'status': 'running'}
 
-        if not filelist:
-            result['status'] = 'skipped'
-        elif self.saveisrunning:
-            result['status'] = 'running'
-        else:
-            self.saveisrunning = True
+        self.saveisrunning = True
+        try:
+            await self.captures_done.wait()
+            filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
+            if not filelist:
+                return {**result, 'status': 'skipped'}
 
             # get printed filename
             kresult = await self.klippy_apis.query_objects(
@@ -609,10 +611,9 @@ class Timelapse:
             outfile = f"timelapse_{gcodefilename}_{date_time}"
             outfileFull = outfile + "_frames.zip"
 
-            zipObj = ZipFile(self.out_dir + outfileFull, "w")
-
-            for frame in filelist:
-                zipObj.write(frame, frame.split("/")[-1])
+            with ZipFile(self.out_dir + outfileFull, "w") as archive:
+                for frame in filelist:
+                    archive.write(frame, os.path.basename(frame))
 
             logging.info(f"saved frames: {outfile}_frames.zip")
 
@@ -621,6 +622,7 @@ class Timelapse:
                 'zipfile': outfileFull
             })
 
+        finally:
             self.saveisrunning = False
 
         return result
