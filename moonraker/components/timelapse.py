@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import glob
 import re
 import shutil
 import shlex
@@ -146,6 +145,11 @@ class Timelapse:
         # create directories if they doesn't exist
         os.makedirs(self.temp_dir, exist_ok=True)
         os.makedirs(self.out_dir, exist_ok=True)
+        # Klipper may still be printing when Moonraker restarts.
+        frames = self._frame_files()
+        if frames:
+            self.lastframefile = os.path.basename(frames[-1])
+            self.framecount = self._frame_number(self.lastframefile)
 
         # setup eventhandlers and endpoints
         file_manager = self.server.lookup_component("file_manager")
@@ -573,12 +577,24 @@ class Timelapse:
                     ioloop = IOLoop.current()
                     ioloop.spawn_callback(self.render)
 
+    @staticmethod
+    def _frame_number(path: str) -> int:
+        return int(os.path.basename(path)[5:-4])
+
+    def _frame_files(self) -> list[str]:
+        with os.scandir(self.temp_dir) as entries:
+            frames = [
+                entry.path for entry in entries
+                if re.fullmatch(r"frame[0-9]{6,}\.jpg", entry.name)
+                and entry.is_file(follow_symlinks=False)
+                and entry.path not in self.render_duplicates
+            ]
+        return sorted(frames, key=self._frame_number)
+
     def cleanup(self) -> None:
         logging.debug("cleanup frame directory")
-        filelist = glob.glob(self.temp_dir + "frame*.jpg")
-        if filelist:
-            for filepath in filelist:
-                os.remove(filepath)
+        for filepath in self._frame_files():
+            os.remove(filepath)
         self.framecount = 0
         self.lastframefile = ""
 
@@ -594,8 +610,7 @@ class Timelapse:
         self.saveisrunning = True
         try:
             await self.captures_done.wait()
-            frames = glob.glob(self.temp_dir + "frame*.jpg")
-            filelist = sorted(set(frames) - self.render_duplicates)
+            filelist = self._frame_files()
             if not filelist:
                 return {**result, 'status': 'skipped'}
 
@@ -663,8 +678,7 @@ class Timelapse:
         self.renderisrunning = True
         try:
             await self.captures_done.wait()
-            filelist = sorted(glob.glob(self.temp_dir + "frame*.jpg"))
-            self.framecount = len(filelist)
+            filelist = self._frame_files()
             await self.getWebcamConfig()
 
             if not filelist:
@@ -687,9 +701,10 @@ class Timelapse:
                 inputfiles = self.temp_dir + "frame%6d.jpg"
                 outfile = f"timelapse_{gcodefilename}_{date_time}"
 
-                self.render_frame_count = self.framecount
+                self.render_frame_count = len(filelist)
+                last_number = self._frame_number(filelist[-1])
                 for i in range(self.config['duplicatelastframe']):
-                    nextframe = self.framecount + i + 1
+                    nextframe = last_number + i + 1
                     duplicate = self.temp_dir + f"frame{nextframe:06d}.jpg"
                     if os.path.exists(duplicate):
                         break

@@ -250,6 +250,26 @@ class TimelapseComponentContractTests(unittest.TestCase):
 
             asyncio.run(check())
 
+    def test_restart_resumes_after_highest_existing_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            frames = Path(directory, "frames")
+            frames.mkdir()
+            for name in ("frame000001.jpg", "frame000003.jpg", "frame-preview.jpg"):
+                (frames / name).write_bytes(b"original")
+            component, _, _, _, shell, _ = self.make_component(directory)
+            component.config["mode"] = "layermacro"
+            component.getWebcamConfig = mock.AsyncMock()
+            shell.build_shell_command.return_value.run = mock.AsyncMock(
+                return_value=True
+            )
+            self.assertEqual(component.lastframefile, "frame000003.jpg")
+            asyncio.run(component.newframe())
+            args = shlex.split(shell.build_shell_command.call_args.args[0])
+            self.assertEqual(Path(args[-1]), frames / "frame000004.jpg")
+            component.cleanup()
+            self.assertEqual(component.framecount, 0)
+            self.assertTrue((frames / "frame-preview.jpg").exists())
+
     def test_layer_capture_failure_does_not_overwrite_next_frame(self):
         with tempfile.TemporaryDirectory() as directory:
             component, _, _, _, shell, _ = self.make_component(directory)
