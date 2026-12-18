@@ -158,6 +158,9 @@ class FileManager:
 
         config.get('log_path', None, deprecate=True)
         self.register_data_folder("logs")
+        # K2 data layout links this folder to the shared recording library.
+        if self.datapath.joinpath("timelapse").is_dir():
+            self.register_data_folder("timelapse", full_access=True)
         gc_path = self.register_data_folder("gcodes", full_access=True)
         if gc_path.is_dir():
             prune: bool = True
