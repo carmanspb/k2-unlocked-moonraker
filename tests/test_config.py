@@ -2,17 +2,17 @@ from __future__ import annotations
 import pathlib
 import pytest
 import hashlib
-import confighelper
+from moonraker import confighelper
 import shutil
 import time
 from moonraker.confighelper import ConfigError
 from moonraker.server import Server
 from moonraker.utils import ServerError
 from moonraker.components import gpio
-from mocks import MockGpiod
+from unittest.mock import Mock
 from typing import TYPE_CHECKING, Dict
 if TYPE_CHECKING:
-    from confighelper import ConfigHelper
+    from moonraker.confighelper import ConfigHelper
 
 @pytest.fixture(scope="class")
 def config(base_server: Server) -> ConfigHelper:
@@ -34,9 +34,12 @@ def test_config(config: ConfigHelper,
 def gpio_config(test_config: ConfigHelper,
                 monkeypatch: pytest.MonkeyPatch
                 ) -> ConfigHelper:
-    def load_gpio_mock(name: str) -> MockGpiod:
-        return MockGpiod()
-    monkeypatch.setattr(gpio, "load_system_module", load_gpio_mock)
+    exists = pathlib.Path.exists
+    monkeypatch.setattr(
+        pathlib.Path, "exists",
+        lambda path: path == pathlib.Path("/dev/gpiochip0") or exists(path)
+    )
+    monkeypatch.setattr(gpio.periphery, "GPIO", Mock())
     yield test_config
     server = test_config.get_server()
     gpio_comp = server.lookup_component("gpio", None)
@@ -125,10 +128,10 @@ class TestGetString:
         test_config.get("test_string", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_string' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetInt:
     def test_get_int_exists(self, test_config: ConfigHelper):
@@ -168,10 +171,10 @@ class TestGetInt:
         test_config.getint("test_int", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_int' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetFloat:
     def test_get_float_exists(self, test_config: ConfigHelper):
@@ -211,10 +214,10 @@ class TestGetFloat:
         test_config.getfloat("test_float", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_float' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetBoolean:
     def test_get_boolean_exists(self, test_config: ConfigHelper):
@@ -233,10 +236,10 @@ class TestGetBoolean:
         test_config.getboolean("test_bool", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_bool' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetList:
     def test_get_list_exists(self, test_config: ConfigHelper):
@@ -268,10 +271,10 @@ class TestGetList:
         test_config.getlist("test_list", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_list' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetDict:
     def test_get_dict_exists(self, test_config: ConfigHelper):
@@ -299,10 +302,10 @@ class TestGetDict:
         test_config.getdict("test_dict", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_dict' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetTemplate:
     def test_get_template_exists(self, test_config: ConfigHelper):
@@ -345,10 +348,10 @@ class TestGetTemplate:
         test_config.gettemplate("test_template", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_template' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetGpioOut:
     def test_get_gpio_exists(self, gpio_config: ConfigHelper):
@@ -419,10 +422,10 @@ class TestGetGpioOut:
         gpio_config.getgpioout("test_gpio", deprecate=True)
         expected = (
             f"[test_options]: Option 'test_gpio' is "
-            "deprecated, see the configuration documention "
-            "at https://moonraker.readthedocs.io/en/latest/configuration"
+            "deprecated, see the configuration documentation "
+            "at https://moonraker.readthedocs.io/en/latest/configuration/"
         )
-        assert expected in server.warnings
+        assert expected in server.get_warnings()
 
 class TestGetConfiguration:
     def test_get_config_no_exist(self, base_server: Server):
@@ -461,10 +464,16 @@ class TestGetConfiguration:
             confighelper.get_configuration(base_server, args)
 
 class TestBackupConfig:
-    def test_find_backup_fail(self):
-        fake_path = pathlib.Path("no_exist")
-        if fake_path.exists():
-            fake_path.unlink()
+    @pytest.fixture(autouse=True)
+    def isolate_backup(self, path_args):
+        cfg = path_args["moonraker.conf"]
+        backup = cfg.with_name(f".{cfg.name}.bkp")
+        backup.unlink(missing_ok=True)
+        yield
+        backup.unlink(missing_ok=True)
+
+    def test_find_backup_fail(self, tmp_path):
+        fake_path = tmp_path / "no_exist"
         result = confighelper.find_config_backup(fake_path)
         assert result is None
 
@@ -483,13 +492,14 @@ class TestBackupConfig:
     ):
         cfg_path = path_args["moonraker.conf"]
         bkp_dest = cfg_path.parent.joinpath(f".{cfg_path.name}.bkp")
-        if not bkp_dest.exists():
-            pytest.fail("Backup Not Present")
+        config.create_backup()
+        assert bkp_dest.is_file()
         stat = bkp_dest.stat()
         config.create_backup()
         assert stat == bkp_dest.stat()
 
-    def test_find_backup(self, path_args: Dict[str, pathlib.Path]):
+    def test_find_backup(self, path_args: Dict[str, pathlib.Path], config):
+        config.create_backup()
         cfg_path = path_args["moonraker.conf"]
         bkp_dest = cfg_path.parent.joinpath(f".{cfg_path.name}.bkp")
         bkp = confighelper.find_config_backup(str(cfg_path))

@@ -1,6 +1,6 @@
 from __future__ import annotations
 import asyncio
-from utils import ServerError
+from moonraker.utils import ServerError
 from .mock_gpio import MockGpiod
 
 __all__ = ("MockReader", "MockWriter", "MockComponent", "MockWebsocket",
