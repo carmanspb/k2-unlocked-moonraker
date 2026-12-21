@@ -7,7 +7,7 @@ import pathlib
 import sys
 from collections import namedtuple
 
-from moonraker.server import CORE_COMPONENTS, Server, API_VERSION
+from moonraker.server import CORE_COMPONENTS, Server, API_VERSION, launch_server
 from moonraker.server import main as servermain
 from moonraker.eventloop import EventLoop
 from moonraker.utils import ServerError
@@ -428,6 +428,26 @@ def test_main_restore_config(path_args: Dict[str, pathlib.Path],
     with pytest.raises(SystemExit) as exit_info:
         servermain()
     assert exit_info.value.code == 0
+
+@pytest.mark.asyncio
+async def test_recovery_refreshes_migrated_backup_path(tmp_path: pathlib.Path):
+    cfg_path = tmp_path / "moonraker.conf"
+    cfg_path.write_text("invalid config")
+    legacy = tmp_path / ".moonraker.conf.bkp"
+    shared_dir = tmp_path / "backups"
+    shared_dir.mkdir()
+    shared_backup = shared_dir / legacy.name
+    shared_backup.write_text("[server]\n")
+    app_args = {
+        "config_file": str(cfg_path),
+        "backup_config": str(legacy),
+        "is_backup_config": False,
+        "startup_warnings": [],
+    }
+
+    assert await launch_server(None, app_args) is None
+    assert app_args["is_backup_config"]
+    assert app_args["backup_config"] == str(shared_backup)
 
 class TestEndpoints:
     @pytest_asyncio.fixture(scope="class")

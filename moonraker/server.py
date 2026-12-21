@@ -563,9 +563,12 @@ async def launch_server(
         server.load_components()
     except confighelper.ConfigError as e:
         logging.exception("Server Config Error")
-        backup_cfg: Optional[str] = app_args["backup_config"]
-        if app_args["is_backup_config"] or backup_cfg is None:
+        if app_args["is_backup_config"]:
             return 1
+        backup_cfg = confighelper.find_config_backup(app_args["config_file"])
+        if backup_cfg is None:
+            return 1
+        app_args["backup_config"] = backup_cfg
         app_args["is_backup_config"] = True
         startup_warnings.append(
             f"Server configuration error: {e}\n"
