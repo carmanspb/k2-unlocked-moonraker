@@ -10,6 +10,7 @@ import os
 import hashlib
 import pathlib
 import re
+import stat
 import threading
 import copy
 import logging
@@ -540,7 +541,10 @@ class ConfigHelper:
         ):
             backup = shared
         try:
-            if not self._backup_is_current(backup):
+            legacy_is_newer = (
+                backup == shared and find_config_backup(cfg_path) == str(legacy)
+            )
+            if legacy_is_newer or not self._backup_is_current(backup):
                 self._write_backup(backup)
                 logging.info(
                     f"Backing up last working configuration to '{backup}'"
@@ -551,9 +555,9 @@ class ConfigHelper:
             logging.exception("Failed to create a backup")
 
     def _backup_is_current(self, backup: pathlib.Path) -> bool:
-        if backup.is_symlink() or not backup.is_file():
+        backup_mtime = config_backup_mtime(backup)
+        if backup_mtime is None:
             return False
-        backup_mtime = backup.stat().st_mtime_ns
         return all(
             backup_mtime >= cfg.stat().st_mtime_ns
             for cfg in self.source.get_files()
@@ -1143,14 +1147,24 @@ def config_backup_paths(cfg_path: str) -> Tuple[pathlib.Path, pathlib.Path]:
     name = f".{cfg.name}.bkp"
     return cfg.parent / "backups" / name, cfg.parent / name
 
+def config_backup_mtime(path: pathlib.Path) -> Optional[int]:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
 def find_config_backup(cfg_path: str) -> Optional[str]:
     shared, legacy = config_backup_paths(cfg_path)
+    shared_mtime = (
+        None if shared.parent.is_symlink() else config_backup_mtime(shared)
+    )
+    legacy_mtime = config_backup_mtime(legacy)
     if (
-        not shared.parent.is_symlink()
-        and not shared.is_symlink()
-        and shared.is_file()
+        shared_mtime is not None
+        and (legacy_mtime is None or shared_mtime >= legacy_mtime)
     ):
         return str(shared)
-    if not legacy.is_symlink() and legacy.is_file():
+    if legacy_mtime is not None:
         return str(legacy)
     return None

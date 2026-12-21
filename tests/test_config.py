@@ -1,5 +1,6 @@
 from __future__ import annotations
 import pathlib
+import os
 import pytest
 import hashlib
 from moonraker import confighelper
@@ -528,3 +529,22 @@ class TestBackupConfig:
         assert archive.read_bytes() == b"archive"
         assert klipper.read_text() == "printer backup"
         assert set(shared.iterdir()) == {archive, backup, klipper}
+
+    def test_find_newer_legacy_backup_when_shared_folder_is_read_only(
+        self, tmp_path, config, monkeypatch
+    ):
+        cfg_path = tmp_path / "moonraker.conf"
+        monkeypatch.setitem(config.server.app_args, "config_file", str(cfg_path))
+        shared = tmp_path / "backups"
+        shared.mkdir()
+        older = shared / ".moonraker.conf.bkp"
+        older.write_text("[server]\nport: 7000\n")
+        os.utime(older, (1, 1))
+        monkeypatch.setattr(confighelper.os, "access", lambda path, mode: False)
+
+        config.create_backup()
+
+        legacy = tmp_path / older.name
+        assert confighelper.find_config_backup(str(cfg_path)) == str(legacy)
+        assert legacy.is_file()
+        assert older.is_file()
