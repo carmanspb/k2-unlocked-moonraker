@@ -13,6 +13,7 @@ import re
 import threading
 import copy
 import logging
+import tempfile
 from io import StringIO
 from .utils import Sentinel
 from .common import RenderableTemplate
@@ -32,7 +33,6 @@ from typing import (
     Dict,
     List,
     Type,
-    TextIO
 )
 if TYPE_CHECKING:
     from .server import Server
@@ -531,26 +531,46 @@ class ConfigHelper:
 
     def create_backup(self) -> None:
         cfg_path = self.server.get_app_args()["config_file"]
-        cfg = pathlib.Path(cfg_path).expanduser()
-        backup = cfg.parent.joinpath(f".{cfg.name}.bkp")
-        backup_fp: Optional[TextIO] = None
+        shared, legacy = config_backup_paths(cfg_path)
+        backup = legacy
+        if (
+            not shared.parent.is_symlink()
+            and shared.parent.is_dir()
+            and os.access(shared.parent, os.W_OK | os.X_OK)
+        ):
+            backup = shared
         try:
-            if backup.exists():
-                cfg_mtime: int = 0
-                for cfg in self.source.get_files():
-                    cfg_mtime = max(cfg_mtime, cfg.stat().st_mtime_ns)
-                backup_mtime = backup.stat().st_mtime_ns
-                if backup_mtime >= cfg_mtime:
-                    # Backup already exists and is current
-                    return
-            backup_fp = backup.open("w")
-            self.config.write(backup_fp)
-            logging.info(f"Backing up last working configuration to '{backup}'")
+            if not self._backup_is_current(backup):
+                self._write_backup(backup)
+                logging.info(
+                    f"Backing up last working configuration to '{backup}'"
+                )
+            if backup == shared and not legacy.is_symlink() and legacy.is_file():
+                legacy.unlink(missing_ok=True)
         except Exception:
             logging.exception("Failed to create a backup")
+
+    def _backup_is_current(self, backup: pathlib.Path) -> bool:
+        if backup.is_symlink() or not backup.is_file():
+            return False
+        backup_mtime = backup.stat().st_mtime_ns
+        return all(
+            backup_mtime >= cfg.stat().st_mtime_ns
+            for cfg in self.source.get_files()
+        )
+
+    def _write_backup(self, backup: pathlib.Path) -> None:
+        temp_path: Optional[pathlib.Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=backup.parent, prefix=".config-backup-", delete=False
+            ) as backup_fp:
+                temp_path = pathlib.Path(backup_fp.name)
+                self.config.write(backup_fp)
+            temp_path.replace(backup)
         finally:
-            if backup_fp is not None:
-                backup_fp.close()
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
 class ConfigSourceWrapper:
     def __init__(self):
@@ -1118,9 +1138,19 @@ def get_configuration(
         raise ConfigError("No section [server] in config")
     return ConfigHelper(server, source, 'server', {})
 
-def find_config_backup(cfg_path: str) -> Optional[str]:
+def config_backup_paths(cfg_path: str) -> Tuple[pathlib.Path, pathlib.Path]:
     cfg = pathlib.Path(cfg_path).expanduser()
-    backup = cfg.parent.joinpath(f".{cfg.name}.bkp")
-    if backup.is_file():
-        return str(backup)
+    name = f".{cfg.name}.bkp"
+    return cfg.parent / "backups" / name, cfg.parent / name
+
+def find_config_backup(cfg_path: str) -> Optional[str]:
+    shared, legacy = config_backup_paths(cfg_path)
+    if (
+        not shared.parent.is_symlink()
+        and not shared.is_symlink()
+        and shared.is_file()
+    ):
+        return str(shared)
+    if not legacy.is_symlink() and legacy.is_file():
+        return str(legacy)
     return None

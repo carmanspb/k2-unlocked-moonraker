@@ -4,6 +4,7 @@ import pytest_asyncio
 import asyncio
 import socket
 import pathlib
+import sys
 from collections import namedtuple
 
 from moonraker.server import CORE_COMPONENTS, Server, API_VERSION
@@ -398,26 +399,35 @@ def test_main_config_error(path_args: Dict[str, pathlib.Path],
 
 @pytest.mark.run_paths(moonraker_conf="invalid_config.conf",
                        moonraker_bkp=".moonraker.conf.bkp")
-@pytest.mark.usefixtures("event_loop")
+@pytest.mark.parametrize("use_shared_backup", [False, True])
 def test_main_restore_config(path_args: Dict[str, pathlib.Path],
                              monkeypatch: pytest.MonkeyPatch,
-                             caplog: pytest.LogCaptureFixture):
-    def mock_init(self: Server):
-        reason = "terminate"
-        self.event_loop.delay_callback(.01, self._stop_server, reason)
+                             use_shared_backup: bool,
+                             tmp_path: pathlib.Path):
+    async def mock_init(self: Server):
+        assert self.app_args["is_backup_config"]
+        assert self.config.get_config_files() == [str(backup)]
+        self.exit_reason = "terminate"
+        self.app_running_evt.set()
 
     cfg_path = path_args["moonraker.conf"]
-    args = MockArgs("", True, str(cfg_path))
+    backup = cfg_path.with_name(f".{cfg_path.name}.bkp")
+    if use_shared_backup:
+        shared_dir = tmp_path / "backups"
+        shared_dir.mkdir()
+        shared_backup = shared_dir / backup.name
+        shared_backup.write_bytes(backup.read_bytes())
+        backup = shared_backup
+        trial_cfg = tmp_path / cfg_path.name
+        trial_cfg.write_bytes(cfg_path.read_bytes())
+        cfg_path = trial_cfg
+    argv = ["moonraker", "-n", "-d", str(tmp_path), "-c", str(cfg_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(Server, "load_components", lambda self: None)
     monkeypatch.setattr(Server, "server_init", mock_init)
-    code: Optional[int] = None
-    try:
-        servermain(args)
-    except SystemExit as e:
-        code = e.code
-    assert (
-        code == 0 and
-        "Loaded server from most recent working configuration:" in caplog.text
-    )
+    with pytest.raises(SystemExit) as exit_info:
+        servermain()
+    assert exit_info.value.code == 0
 
 class TestEndpoints:
     @pytest_asyncio.fixture(scope="class")

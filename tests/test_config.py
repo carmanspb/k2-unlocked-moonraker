@@ -504,3 +504,27 @@ class TestBackupConfig:
         bkp_dest = cfg_path.parent.joinpath(f".{cfg_path.name}.bkp")
         bkp = confighelper.find_config_backup(str(cfg_path))
         assert bkp == str(bkp_dest)
+
+    def test_shared_backup_replaces_legacy_copy(self, tmp_path, config, monkeypatch):
+        legacy_config = pathlib.Path(config.server.get_app_args()["config_file"])
+        cfg_path = tmp_path / legacy_config.name
+        monkeypatch.setitem(config.server.app_args, "config_file", str(cfg_path))
+        shared = tmp_path / "backups"
+        shared.mkdir()
+        archive = shared / "config-firmware.tar.gz"
+        archive.write_bytes(b"archive")
+        klipper = shared / "printer-20261201_120000.cfg"
+        klipper.write_text("printer backup")
+        legacy = tmp_path / f".{cfg_path.name}.bkp"
+        legacy.write_text("legacy")
+        assert confighelper.find_config_backup(str(cfg_path)) == str(legacy)
+
+        config.create_backup()
+
+        backup = shared / legacy.name
+        assert confighelper.find_config_backup(str(cfg_path)) == str(backup)
+        assert backup.is_file()
+        assert not legacy.exists()
+        assert archive.read_bytes() == b"archive"
+        assert klipper.read_text() == "printer backup"
+        assert set(shared.iterdir()) == {archive, backup, klipper}
