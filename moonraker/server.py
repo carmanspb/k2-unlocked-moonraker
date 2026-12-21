@@ -572,7 +572,7 @@ async def launch_server(
             f"Loading most recent working configuration: '{backup_cfg}'\n"
             f"Please fix the issue in moonraker.conf and restart the server."
         )
-        return True
+        return None
     except Exception:
         logging.exception("Moonraker Error")
         return 1
