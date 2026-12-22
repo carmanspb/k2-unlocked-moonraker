@@ -1003,8 +1003,9 @@ class OpenRCProvider(BaseProvider):
             RequestType.GET | RequestType.POST, self._handle_print_watch_state
         )
 
-    def _call_system_api(self, method: str, params: Dict[str, Any],
-                         state_key: str) -> Dict[str, Any]:
+    def _call_system_api(
+        self, method: str, params: Dict[str, Any], state_key: str
+    ) -> Dict[str, Any]:
         request = json.dumps({"version": 1, "method": method,
                               "params": params}).encode() + b"\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -1019,7 +1020,8 @@ class OpenRCProvider(BaseProvider):
         if "error" in payload:
             error = payload["error"]
             status = 404 if error.get("code") == "method_not_found" else 400
-            raise self.server.error(error.get("message", "OpenRC service error"), status)
+            message = error.get("message", "OpenRC service error")
+            raise self.server.error(message, status)
         result = payload.get("result")
         if not isinstance(result, dict) or not isinstance(result.get(state_key), bool):
             raise self.server.error("Invalid OpenRC service response")
@@ -1037,13 +1039,17 @@ class OpenRCProvider(BaseProvider):
             raise self.server.error("Native timelapse is unavailable", 404)
         return await self._handle_feature_state(web_request, "timelapse", {})
 
-    async def _handle_print_watch_state(self, web_request: WebRequest) -> Dict[str, Any]:
+    async def _handle_print_watch_state(
+        self, web_request: WebRequest
+    ) -> Dict[str, Any]:
         if not self.is_service_available("k2-print-watch"):
             raise self.server.error("Print Watch is unavailable", 404)
         feature = web_request.get_str("feature")
         if feature not in ("bed_debris", "failed_print", "no_extrusion"):
             raise self.server.error("Unknown Print Watch feature")
-        return await self._handle_feature_state(web_request, "print_watch", {"feature": feature})
+        return await self._handle_feature_state(
+            web_request, "print_watch", {"feature": feature}
+        )
 
     async def _handle_feature_state(
         self, web_request: WebRequest, name: str, params: Dict[str, Any]
