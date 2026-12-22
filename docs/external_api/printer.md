@@ -614,6 +614,14 @@ POST /printer/print/start?filename=test_print.gcode
 "ok"
 ```
 
+### Start a print job with bed-mesh calibration
+
+On K2 Unlocked, use `POST /printer/print/start_calibrated` or the JSON-RPC
+method `printer.print.start_calibrated` with the same `filename` parameter.
+The printer requests a fresh bed mesh for this job and selects the mesh area
+during its normal startup sequence. This requires Klipper and printer
+configuration that support per-print calibration.
+
 ### Pause a print job
 ```{.http .apirequest title="HTTP Request"}
 POST /printer/print/pause

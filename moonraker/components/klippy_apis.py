@@ -66,6 +66,10 @@ class KlippyAPI(APITransport):
             "/printer/print/start", RequestType.POST, self._gcode_start_print
         )
         self.server.register_endpoint(
+            "/printer/print/start_calibrated", RequestType.POST,
+            self._gcode_start_calibrated_print
+        )
+        self.server.register_endpoint(
             "/printer/restart", RequestType.POST, self._gcode_restart
         )
         self.server.register_endpoint(
@@ -92,6 +96,17 @@ class KlippyAPI(APITransport):
         filename: str = web_request.get_str('filename')
         user = web_request.get_current_user()
         return await self.start_print(filename, user=user)
+
+    async def _gcode_start_calibrated_print(self, web_request: WebRequest) -> str:
+        filename = web_request.get_str("filename")
+        if not filename.strip("/") or any(char in filename for char in "\n\r\0"):
+            raise self.server.error("Invalid print filename", 400)
+        status = await self.query_objects({"virtual_sdcard": ["calibrate"]})
+        if not isinstance(status.get("virtual_sdcard", {}).get("calibrate"), bool):
+            raise self.server.error("Update Klipper to calibrate before printing", 400)
+        return await self.start_print(
+            filename, user=web_request.get_current_user(), calibrate=True
+        )
 
     async def _gcode_restart(self, web_request: WebRequest) -> str:
         return await self.do_restart("RESTART")
@@ -128,7 +143,9 @@ class KlippyAPI(APITransport):
         self,
         filename: str,
         wait_klippy_started: bool = False,
-        user: Optional[UserInfo] = None
+        user: Optional[UserInfo] = None,
+        *,
+        calibrate: bool = False
     ) -> str:
         # WARNING: Do not call this method from within the following
         # event handlers when "wait_klippy_started" is set to True:
@@ -138,9 +155,13 @@ class KlippyAPI(APITransport):
         # XXX - validate that file is on disk
         if filename[0] == '/':
             filename = filename[1:]
-        # Escape existing double quotes in the file name
+        # Escape file names for Klipper's quoted command parameter.
+        if calibrate:
+            filename = filename.replace("\\", "\\\\")
         filename = filename.replace("\"", "\\\"")
         script = f'SDCARD_PRINT_FILE FILENAME="{filename}"'
+        if calibrate:
+            script += " CALIBRATE=1"
         if wait_klippy_started:
             await self.klippy.wait_started()
         logging.info(f"Requesting Job Start, filename = {filename}")

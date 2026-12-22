@@ -6,6 +6,7 @@ import socket
 import pathlib
 import sys
 from collections import namedtuple
+from unittest.mock import AsyncMock, Mock
 
 from moonraker.server import CORE_COMPONENTS, Server, API_VERSION, launch_server
 from moonraker.server import main as servermain
@@ -26,6 +27,28 @@ if TYPE_CHECKING:
     from fixtures import HttpClient, WebsocketClient
 
 MockArgs = namedtuple('MockArgs', ["logfile", "nologfile", "configfile"])
+
+@pytest.mark.asyncio
+async def test_calibrated_print_start_requires_firmware_support():
+    api = KlippyAPI.__new__(KlippyAPI)
+    api.server = Mock(error=ServerError)
+    api.query_objects = AsyncMock(return_value={"virtual_sdcard": {}})
+    api.run_gcode = AsyncMock(return_value="ok")
+    user = object()
+    request = Mock()
+    request.get_str.return_value = "sub/print.gcode"
+    request.get_current_user.return_value = user
+
+    with pytest.raises(ServerError, match="Update Klipper"):
+        await api._gcode_start_calibrated_print(request)
+    api.run_gcode.assert_not_awaited()
+
+    api.query_objects.return_value = {"virtual_sdcard": {"calibrate": False}}
+    assert await api._gcode_start_calibrated_print(request) == "ok"
+    api.run_gcode.assert_awaited_once_with(
+        'SDCARD_PRINT_FILE FILENAME="sub/print.gcode" CALIBRATE=1'
+    )
+    api.server.send_event.assert_called_once_with("klippy_apis:job_start_complete", user)
 
 @pytest.mark.run_paths(moonraker_conf="invalid_config.conf")
 def test_invalid_config(path_args: Dict[str, pathlib.Path]):
