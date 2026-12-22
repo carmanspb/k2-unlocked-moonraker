@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from moonraker.common import RequestType
 from moonraker.components.machine import OpenRCProvider
 
 
@@ -32,7 +33,7 @@ def call_provider(tmp_path, response, method="service.get", action=None):
     thread.start()
     provider = object.__new__(OpenRCProvider)
     provider.socket_path = path
-    provider.server = Mock(error=RuntimeError)
+    provider.server = Mock(error=lambda message, status=400: RuntimeError(message))
     try:
         result = provider._call_service_api(method, "k2-camera", action)
     finally:
@@ -64,6 +65,33 @@ def test_openrc_rejects_service_error(tmp_path):
 def test_openrc_rejects_invalid_response(tmp_path):
     with pytest.raises(RuntimeError, match="Invalid OpenRC"):
         call_provider(tmp_path, b'{"result":{"running":"yes"}}\n')
+
+
+@pytest.mark.parametrize("enabled", [None, False, True])
+@pytest.mark.parametrize("feature", [None, "bed_debris", "failed_print", "no_extrusion"])
+def test_openrc_feature_state_uses_scoped_socket(monkeypatch, enabled, feature):
+    monkeypatch.setattr(Path, "is_file", lambda path: path == Path("/etc/init.d/k2-timelapse"))
+    provider = object.__new__(OpenRCProvider)
+    provider.available_services = {"k2-print-watch": {}}
+    provider.server = Mock()
+    run_in_thread = AsyncMock(return_value={"enabled": enabled is True})
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    request = Mock()
+    request.get_request_type.return_value = RequestType.GET if enabled is None else RequestType.POST
+    request.get_boolean.return_value = enabled
+    request.get_str.return_value = feature
+
+    if feature is None:
+        handler = provider._handle_timelapse_state
+        name, params = "timelapse", {}
+    else:
+        handler = provider._handle_print_watch_state
+        name, params = "print_watch", {"feature": feature}
+    if enabled is not None:
+        params["enabled"] = enabled
+    assert asyncio.run(handler(request)) == {"enabled": enabled is True}
+    method = name + (".get" if enabled is None else ".set")
+    run_in_thread.assert_awaited_once_with(provider._call_system_api, method, params, "enabled")
 
 
 @pytest.mark.parametrize("missing", [None, "k2-creality-bridge", "k2-print-watch"])

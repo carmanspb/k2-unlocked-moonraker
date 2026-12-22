@@ -994,12 +994,18 @@ class OpenRCProvider(BaseProvider):
             "openrc_service_socket", "/run/k2-unlocked/moonraker-services.sock"
         )
         self.service_names: List[str] = config.getlist("openrc_services", [])
+        self.server.register_endpoint(
+            "/machine/timelapse/state",
+            RequestType.GET | RequestType.POST, self._handle_timelapse_state
+        )
+        self.server.register_endpoint(
+            "/machine/print_watch/state",
+            RequestType.GET | RequestType.POST, self._handle_print_watch_state
+        )
 
-    def _call_service_api(self, method: str, name: str,
-                          action: Optional[str] = None) -> Dict[str, Any]:
-        params = {"id": name}
-        if action is not None:
-            params["action"] = action
+    def _call_system_api(
+        self, method: str, params: Dict[str, Any], state_key: str
+    ) -> Dict[str, Any]:
         request = json.dumps({"version": 1, "method": method,
                               "params": params}).encode() + b"\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -1012,13 +1018,49 @@ class OpenRCProvider(BaseProvider):
             raise self.server.error("Incomplete OpenRC service response")
         payload = json.loads(line)
         if "error" in payload:
-            raise self.server.error(
-                payload["error"].get("message", "OpenRC service error")
-            )
+            error = payload["error"]
+            status = 404 if error.get("code") == "method_not_found" else 400
+            message = error.get("message", "OpenRC service error")
+            raise self.server.error(message, status)
         result = payload.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("running"), bool):
+        if not isinstance(result, dict) or not isinstance(result.get(state_key), bool):
             raise self.server.error("Invalid OpenRC service response")
         return result
+
+    def _call_service_api(self, method: str, name: str,
+                          action: Optional[str] = None) -> Dict[str, Any]:
+        params = {"id": name}
+        if action is not None:
+            params["action"] = action
+        return self._call_system_api(method, params, "running")
+
+    async def _handle_timelapse_state(self, web_request: WebRequest) -> Dict[str, Any]:
+        if not pathlib.Path("/etc/init.d/k2-timelapse").is_file():
+            raise self.server.error("Native timelapse is unavailable", 404)
+        return await self._handle_feature_state(web_request, "timelapse", {})
+
+    async def _handle_print_watch_state(
+        self, web_request: WebRequest
+    ) -> Dict[str, Any]:
+        if not self.is_service_available("k2-print-watch"):
+            raise self.server.error("Print Watch is unavailable", 404)
+        feature = web_request.get_str("feature")
+        if feature not in ("bed_debris", "failed_print", "no_extrusion"):
+            raise self.server.error("Unknown Print Watch feature")
+        return await self._handle_feature_state(
+            web_request, "print_watch", {"feature": feature}
+        )
+
+    async def _handle_feature_state(
+        self, web_request: WebRequest, name: str, params: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        action = "get"
+        if web_request.get_request_type() == RequestType.POST:
+            params["enabled"] = web_request.get_boolean("enabled")
+            action = "set"
+        return await self.server.get_event_loop().run_in_thread(
+            self._call_system_api, f"{name}.{action}", params, "enabled"
+        )
 
     async def initialize(self) -> None:
         for name in self.service_names:
