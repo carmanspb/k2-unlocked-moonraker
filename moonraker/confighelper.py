@@ -10,9 +10,11 @@ import os
 import hashlib
 import pathlib
 import re
+import stat
 import threading
 import copy
 import logging
+import tempfile
 from io import StringIO
 from .utils import Sentinel
 from .common import RenderableTemplate
@@ -32,7 +34,6 @@ from typing import (
     Dict,
     List,
     Type,
-    TextIO
 )
 if TYPE_CHECKING:
     from .server import Server
@@ -531,26 +532,49 @@ class ConfigHelper:
 
     def create_backup(self) -> None:
         cfg_path = self.server.get_app_args()["config_file"]
-        cfg = pathlib.Path(cfg_path).expanduser()
-        backup = cfg.parent.joinpath(f".{cfg.name}.bkp")
-        backup_fp: Optional[TextIO] = None
+        shared, legacy = config_backup_paths(cfg_path)
+        backup = legacy
+        if (
+            not shared.parent.is_symlink()
+            and shared.parent.is_dir()
+            and os.access(shared.parent, os.W_OK | os.X_OK)
+        ):
+            backup = shared
         try:
-            if backup.exists():
-                cfg_mtime: int = 0
-                for cfg in self.source.get_files():
-                    cfg_mtime = max(cfg_mtime, cfg.stat().st_mtime_ns)
-                backup_mtime = backup.stat().st_mtime_ns
-                if backup_mtime >= cfg_mtime:
-                    # Backup already exists and is current
-                    return
-            backup_fp = backup.open("w")
-            self.config.write(backup_fp)
-            logging.info(f"Backing up last working configuration to '{backup}'")
+            legacy_is_newer = (
+                backup == shared and find_config_backup(cfg_path) == str(legacy)
+            )
+            if legacy_is_newer or not self._backup_is_current(backup):
+                self._write_backup(backup)
+                logging.info(
+                    f"Backing up last working configuration to '{backup}'"
+                )
+            if backup == shared and not legacy.is_symlink() and legacy.is_file():
+                legacy.unlink(missing_ok=True)
         except Exception:
             logging.exception("Failed to create a backup")
+
+    def _backup_is_current(self, backup: pathlib.Path) -> bool:
+        backup_mtime = config_backup_mtime(backup)
+        if backup_mtime is None:
+            return False
+        return all(
+            backup_mtime >= cfg.stat().st_mtime_ns
+            for cfg in self.source.get_files()
+        )
+
+    def _write_backup(self, backup: pathlib.Path) -> None:
+        temp_path: Optional[pathlib.Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=backup.parent, prefix=".config-backup-", delete=False
+            ) as backup_fp:
+                temp_path = pathlib.Path(backup_fp.name)
+                self.config.write(backup_fp)
+            temp_path.replace(backup)
         finally:
-            if backup_fp is not None:
-                backup_fp.close()
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
 class ConfigSourceWrapper:
     def __init__(self):
@@ -1118,9 +1142,29 @@ def get_configuration(
         raise ConfigError("No section [server] in config")
     return ConfigHelper(server, source, 'server', {})
 
-def find_config_backup(cfg_path: str) -> Optional[str]:
+def config_backup_paths(cfg_path: str) -> Tuple[pathlib.Path, pathlib.Path]:
     cfg = pathlib.Path(cfg_path).expanduser()
-    backup = cfg.parent.joinpath(f".{cfg.name}.bkp")
-    if backup.is_file():
-        return str(backup)
+    name = f".{cfg.name}.bkp"
+    return cfg.parent / "backups" / name, cfg.parent / name
+
+def config_backup_mtime(path: pathlib.Path) -> Optional[int]:
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
+def find_config_backup(cfg_path: str) -> Optional[str]:
+    shared, legacy = config_backup_paths(cfg_path)
+    shared_mtime = (
+        None if shared.parent.is_symlink() else config_backup_mtime(shared)
+    )
+    legacy_mtime = config_backup_mtime(legacy)
+    if (
+        shared_mtime is not None
+        and (legacy_mtime is None or shared_mtime >= legacy_mtime)
+    ):
+        return str(shared)
+    if legacy_mtime is not None:
+        return str(legacy)
     return None
