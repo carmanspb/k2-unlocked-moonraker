@@ -12,7 +12,7 @@ from moonraker.common import RequestType
 from moonraker.components.machine import OpenRCProvider
 
 
-def call_provider(tmp_path, response, method="service.get", action=None):
+def call_provider(tmp_path, response, method="service.get", action=None, params=None):
     path = str(tmp_path / "service.sock")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(path)
@@ -35,7 +35,10 @@ def call_provider(tmp_path, response, method="service.get", action=None):
     provider.socket_path = path
     provider.server = Mock(error=lambda message, status=400: RuntimeError(message))
     try:
-        result = provider._call_service_api(method, "k2-camera", action)
+        if params is None:
+            result = provider._call_service_api(method, "k2-camera", action)
+        else:
+            result = provider._call_system_api(method, params, "accepted")
     finally:
         thread.join(timeout=2)
     return result, request
@@ -125,3 +128,44 @@ def test_openrc_reports_k2_instance_names():
         info = asyncio.run(provider.extract_service_info(service, 123))
         assert info["unit_name"] == "k2-" + service
         assert info["is_default"] is False
+
+
+@pytest.mark.parametrize("action,method,params", [
+    ("reboot", "system.reboot", {"confirm": True}),
+    ("poweroff", "system.shutdown", {"confirm": True, "action": "poweroff"}),
+    ("halt", "system.shutdown", {"confirm": True, "action": "halt"}),
+])
+def test_openrc_host_control_uses_system_socket(action, method, params):
+    provider = object.__new__(OpenRCProvider)
+    provider.shutdown_action = action
+    provider.server = Mock()
+    run_in_thread = AsyncMock(return_value={"accepted": True})
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    handler = provider.reboot if action == "reboot" else provider.shutdown
+    asyncio.run(handler())
+    run_in_thread.assert_awaited_once_with(
+        provider._call_system_api, method, params, "accepted"
+    )
+
+
+@pytest.mark.parametrize("response", [{"accepted": False}, RuntimeError("printer busy")])
+def test_openrc_host_control_reports_failure(response):
+    provider = object.__new__(OpenRCProvider)
+    provider.server = Mock(error=lambda message: RuntimeError(message))
+    run_in_thread = AsyncMock()
+    if isinstance(response, Exception):
+        run_in_thread.side_effect = response
+    else:
+        run_in_thread.return_value = response
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider.reboot())
+
+
+@pytest.mark.parametrize("method", ["system.reboot", "system.shutdown"])
+def test_openrc_host_control_wire_request(tmp_path, method):
+    result, request = call_provider(
+        tmp_path, b'{"result":{"accepted":true}}\n', method, params={"confirm": True}
+    )
+    assert result == {"accepted": True}
+    assert request == {"version": 1, "method": method, "params": {"confirm": True}}
