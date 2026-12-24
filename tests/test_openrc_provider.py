@@ -1,15 +1,18 @@
 import asyncio
+import configparser
 import json
 import socket
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from moonraker.common import RequestType
 from moonraker.components.machine import OpenRCProvider
 
 
-def call_provider(tmp_path, response, method="service.get", action=None):
+def call_provider(tmp_path, response, method="service.get", action=None, params=None):
     path = str(tmp_path / "service.sock")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(path)
@@ -30,9 +33,12 @@ def call_provider(tmp_path, response, method="service.get", action=None):
     thread.start()
     provider = object.__new__(OpenRCProvider)
     provider.socket_path = path
-    provider.server = Mock(error=RuntimeError)
+    provider.server = Mock(error=lambda message, status=400: RuntimeError(message))
     try:
-        result = provider._call_service_api(method, "k2-camera", action)
+        if params is None:
+            result = provider._call_service_api(method, "k2-camera", action)
+        else:
+            result = provider._call_system_api(method, params, "accepted")
     finally:
         thread.join(timeout=2)
     return result, request
@@ -64,8 +70,40 @@ def test_openrc_rejects_invalid_response(tmp_path):
         call_provider(tmp_path, b'{"result":{"running":"yes"}}\n')
 
 
-def test_openrc_shows_optional_bridge_only_when_enabled(monkeypatch):
-    names = ["k2-camera", "k2-creality-bridge", "k2-klipper", "k2-moonraker"]
+@pytest.mark.parametrize("enabled", [None, False, True])
+@pytest.mark.parametrize("feature", [None, "bed_debris", "failed_print", "no_extrusion"])
+def test_openrc_feature_state_uses_scoped_socket(monkeypatch, enabled, feature):
+    monkeypatch.setattr(Path, "is_file", lambda path: path == Path("/etc/init.d/k2-timelapse"))
+    provider = object.__new__(OpenRCProvider)
+    provider.available_services = {"k2-print-watch": {}}
+    provider.server = Mock()
+    run_in_thread = AsyncMock(return_value={"enabled": enabled is True})
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    request = Mock()
+    request.get_request_type.return_value = RequestType.GET if enabled is None else RequestType.POST
+    request.get_boolean.return_value = enabled
+    request.get_str.return_value = feature
+
+    if feature is None:
+        handler = provider._handle_timelapse_state
+        name, params = "timelapse", {}
+    else:
+        handler = provider._handle_print_watch_state
+        name, params = "print_watch", {"feature": feature}
+    if enabled is not None:
+        params["enabled"] = enabled
+    assert asyncio.run(handler(request)) == {"enabled": enabled is True}
+    method = name + (".get" if enabled is None else ".set")
+    run_in_thread.assert_awaited_once_with(provider._call_system_api, method, params, "enabled")
+
+
+@pytest.mark.parametrize("missing", [None, "k2-creality-bridge", "k2-print-watch"])
+def test_openrc_shows_installed_services_without_boot_links(monkeypatch, missing):
+    packaged = configparser.ConfigParser(strict=False)
+    packaged.read(Path(__file__).parents[1] / "packaging" / "moonraker.conf")
+    names = packaged["machine"]["openrc_services"].split()
+    expected = {"k2-camera", "k2-creality-bridge", "k2-klipper",
+                "k2-moonraker", "k2-print-watch"}
     server = Mock()
     config = Mock()
     config.get_server.return_value = server
@@ -74,22 +112,14 @@ def test_openrc_shows_optional_bridge_only_when_enabled(monkeypatch):
     config.get.return_value = "/tmp/service.sock"
     provider = OpenRCProvider(config)
 
-    def exists(path):
-        return str(path) != "/etc/runlevels/default/k2-creality-bridge"
+    def installed(path):
+        return path.parent == Path("/etc/init.d") and path.name != missing
 
-    monkeypatch.setattr("pathlib.Path.is_file", lambda path: True)
-    monkeypatch.setattr("pathlib.Path.exists", exists)
+    monkeypatch.setattr(Path, "is_file", installed)
+    monkeypatch.setattr(Path, "exists", lambda path: False)
     provider._update_service_status = AsyncMock()
-
-    async def initialize():
-        await provider.initialize()
-
-    # The status callback registration is independent of service discovery.
-    asyncio.run(initialize())
-    assert set(provider.available_services) == set(names) - {"k2-creality-bridge"}
-    monkeypatch.setattr("pathlib.Path.exists", lambda path: True)
-    asyncio.run(initialize())
-    assert set(provider.available_services) == set(names)
+    asyncio.run(provider.initialize())
+    assert set(provider.available_services) == expected - {missing}
 
 
 def test_openrc_reports_k2_instance_names():
@@ -98,3 +128,44 @@ def test_openrc_reports_k2_instance_names():
         info = asyncio.run(provider.extract_service_info(service, 123))
         assert info["unit_name"] == "k2-" + service
         assert info["is_default"] is False
+
+
+@pytest.mark.parametrize("action,method,params", [
+    ("reboot", "system.reboot", {"confirm": True}),
+    ("poweroff", "system.shutdown", {"confirm": True, "action": "poweroff"}),
+    ("halt", "system.shutdown", {"confirm": True, "action": "halt"}),
+])
+def test_openrc_host_control_uses_system_socket(action, method, params):
+    provider = object.__new__(OpenRCProvider)
+    provider.shutdown_action = action
+    provider.server = Mock()
+    run_in_thread = AsyncMock(return_value={"accepted": True})
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    handler = provider.reboot if action == "reboot" else provider.shutdown
+    asyncio.run(handler())
+    run_in_thread.assert_awaited_once_with(
+        provider._call_system_api, method, params, "accepted"
+    )
+
+
+@pytest.mark.parametrize("response", [{"accepted": False}, RuntimeError("printer busy")])
+def test_openrc_host_control_reports_failure(response):
+    provider = object.__new__(OpenRCProvider)
+    provider.server = Mock(error=lambda message: RuntimeError(message))
+    run_in_thread = AsyncMock()
+    if isinstance(response, Exception):
+        run_in_thread.side_effect = response
+    else:
+        run_in_thread.return_value = response
+    provider.server.get_event_loop.return_value.run_in_thread = run_in_thread
+    with pytest.raises(RuntimeError):
+        asyncio.run(provider.reboot())
+
+
+@pytest.mark.parametrize("method", ["system.reboot", "system.shutdown"])
+def test_openrc_host_control_wire_request(tmp_path, method):
+    result, request = call_provider(
+        tmp_path, b'{"result":{"accepted":true}}\n', method, params={"confirm": True}
+    )
+    assert result == {"accepted": True}
+    assert request == {"version": 1, "method": method, "params": {"confirm": True}}

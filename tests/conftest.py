@@ -12,7 +12,8 @@ import subprocess
 from typing import Iterator, Dict, AsyncIterator, Any
 from moonraker.server import Server
 from moonraker.eventloop import EventLoop
-from moonraker import utils
+from moonraker.loghelper import LogManager
+from unittest.mock import Mock
 import dbtool
 from fixtures import KlippyProcess, HttpClient, WebsocketClient
 
@@ -191,24 +192,26 @@ def path_args(request: pytest.FixtureRequest,
         # restore the original uds path
         interpolate_config(mconf_asset, mconf_dest, session_args)
 
-@pytest.fixture(scope="class")
-def base_server(path_args: Dict[str, pathlib.Path],
-                event_loop: asyncio.AbstractEventLoop
-                ) -> Iterator[Server]:
-    evtloop = EventLoop()
+@pytest_asyncio.fixture(scope="class")
+async def base_server(
+    path_args: Dict[str, pathlib.Path]
+) -> AsyncIterator[Server]:
+    data = path_args["temp_path"]
     args = {
-        'config_file': str(path_args['moonraker.conf']),
-        'log_file': str(path_args.get("moonraker.log", "")),
-        'software_version': "moonraker-pytest"
+        "config_file": str(path_args["moonraker.conf"]),
+        "log_file": str(path_args.get("moonraker.log", "")),
+        "software_version": "moonraker-pytest",
+        "data_path": str(data),
+        "unix_socket_path": str(data / "moonraker.sock"),
+        "is_default_data_path": False,
+        "is_backup_config": False,
+        "is_python_package": False,
+        "debug": False,
+        "verbose": False,
+        "asyncio_debug": False,
+        "instance_uuid": "00000000000000000000000000000000",
     }
-    ql = logger = None
-    if args["log_file"]:
-        ql, logger, warning = utils.setup_logging(args)
-        if warning:
-            args["log_warning"] = warning
-    yield Server(args, logger, evtloop)
-    if ql is not None:
-        ql.stop()
+    yield Server(args, Mock(spec=LogManager), EventLoop())
 
 @pytest_asyncio.fixture(scope="class")
 async def full_server(base_server: Server) -> AsyncIterator[Server]:
