@@ -199,7 +199,9 @@ provider: systemd_dbus
 #   set to "none" service action APIs will be disabled.
 #   The default is systemd_dbus.
 openrc_service_socket: /run/k2-unlocked/moonraker-services.sock
-#   K2 System's restricted service socket, used by the OpenRC provider.
+#   K2 System's restricted socket, used by the OpenRC provider for services
+#   and host reboot/shutdown. Host actions require a K2 System build exposing
+#   system.reboot and system.shutdown; sudo is not used by this provider.
 openrc_services:
 #   One OpenRC service name per line. The OpenRC provider shows installed
 #   services from this list. K2 System independently limits allowed actions.

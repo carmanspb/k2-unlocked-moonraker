@@ -1003,6 +1003,21 @@ class OpenRCProvider(BaseProvider):
             RequestType.GET | RequestType.POST, self._handle_print_watch_state
         )
 
+    async def reboot(self) -> None:
+        await self._request_power_action("system.reboot", {"confirm": True})
+
+    async def shutdown(self) -> None:
+        await self._request_power_action(
+            "system.shutdown", {"confirm": True, "action": self.shutdown_action}
+        )
+
+    async def _request_power_action(self, method: str, params: Dict[str, Any]) -> None:
+        result = await self.server.get_event_loop().run_in_thread(
+            self._call_system_api, method, params, "accepted"
+        )
+        if not result["accepted"]:
+            raise self.server.error("System power action was not accepted")
+
     def _call_system_api(
         self, method: str, params: Dict[str, Any], state_key: str
     ) -> Dict[str, Any]:
