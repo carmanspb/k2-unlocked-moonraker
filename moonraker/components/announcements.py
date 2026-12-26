@@ -40,7 +40,7 @@ class Announcements:
             self._handle_update_timer
         )
         self.request_lock = asyncio.Lock()
-        self.moonlight_enabled = config.getboolean("enable_moonlight", True)
+        self.moonlight_enabled = config.getboolean("enable_moonlight", False)
         if not self.moonlight_enabled:
             self.server.add_log_rollover_item(
                 "moonlight_disabled",
