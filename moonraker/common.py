@@ -789,21 +789,23 @@ class JsonRPC:
         method_info = self.methods.get(method_name, None)
         if method_info is None:
             return self.build_error(
-                -32601, "Method not found", req_id, method_name=method_name
+                -32601, "Method not found", req_id,
+                method_name=method_name, transport=transport
             )
         request_type, api_definition = method_info
         transport_type = transport.transport_type
         if transport_type not in api_definition.transports:
             return self.build_error(
                 -32601, f"Method not found for transport {transport_type.name}",
-                req_id, method_name=method_name
+                req_id, method_name=method_name, transport=transport
             )
         params: Dict[str, Any] = {}
         if 'params' in obj:
             params = obj['params']
             if not isinstance(params, dict):
                 return self.build_error(
-                    -32602, "Invalid params:", req_id, method_name=method_name
+                    -32602, "Invalid params:", req_id,
+                    method_name=method_name, transport=transport
                 )
         return await self.execute_method(
             method_name, request_type, api_definition, req_id, transport, params
@@ -844,7 +846,7 @@ class JsonRPC:
             )
         except TypeError as e:
             return self.build_error(
-                -32602, f"Invalid params:\n{e}", req_id, e, method_name
+                -32602, f"Invalid params:\n{e}", req_id, e, method_name, transport
             )
         except ServerError as e:
             code = e.status_code
@@ -852,9 +854,9 @@ class JsonRPC:
                 code = -32601
             elif code == 401:
                 code = -32602
-            return self.build_error(code, str(e), req_id, e, method_name)
+            return self.build_error(code, str(e), req_id, e, method_name, transport)
         except Exception as e:
-            return self.build_error(500, str(e), req_id, e, method_name)
+            return self.build_error(500, str(e), req_id, e, method_name, transport)
 
         if req_id is None:
             return None
@@ -874,11 +876,17 @@ class JsonRPC:
         msg: str,
         req_id: Optional[int] = None,
         exc: Exception | None = None,
-        method_name: str = ""
+        method_name: str = "",
+        transport: APITransport | None = None
     ) -> Dict[str, Any]:
         if method_name:
             method_name = f"Requested Method: {method_name}, "
         log_msg = f"JSON-RPC Request Error - {method_name}Code: {code}, Message: {msg}"
+        if transport is not None:
+            log_msg += f", Transport: {type(transport).__name__}"
+            if isinstance(transport, BaseRemoteConnection):
+                name = transport.client_data.get("name", "unknown")[:64]
+                log_msg += f", Client: {ascii(name)}, Connection: {transport.uid}"
         err = {'code': code, 'message': msg}
         if isinstance(exc, AgentError):
             err["data"] = exc.error_data
