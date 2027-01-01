@@ -97,12 +97,12 @@ def test_openrc_feature_state_uses_scoped_socket(monkeypatch, enabled, feature):
     run_in_thread.assert_awaited_once_with(provider._call_system_api, method, params, "enabled")
 
 
-@pytest.mark.parametrize("missing", [None, "k2-creality-bridge", "k2-print-watch"])
+@pytest.mark.parametrize("missing", [None, "k2-creality-bridge", "k2-print-watch", "k2-hardware-bus"])
 def test_openrc_shows_installed_services_without_boot_links(monkeypatch, missing):
     packaged = configparser.ConfigParser(strict=False)
     packaged.read(Path(__file__).parents[1] / "packaging" / "moonraker.conf")
     names = packaged["machine"]["openrc_services"].split()
-    expected = {"k2-camera", "k2-creality-bridge", "k2-klipper",
+    expected = {"k2-camera", "k2-creality-bridge", "k2-hardware-bus", "k2-klipper",
                 "k2-moonraker", "k2-print-watch"}
     server = Mock()
     config = Mock()
@@ -169,3 +169,45 @@ def test_openrc_host_control_wire_request(tmp_path, method):
     )
     assert result == {"accepted": True}
     assert request == {"version": 1, "method": method, "params": {"confirm": True}}
+
+def test_hardware_bus_restart_uses_machine_endpoint_and_scoped_socket(tmp_path):
+    from moonraker.components.machine import Machine
+    path = str(tmp_path / "service.sock")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(path)
+    listener.listen(1)
+    listener.settimeout(2)
+    received = {}
+
+    def serve():
+        with listener:
+            conn, _ = listener.accept()
+            with conn, conn.makefile("rb") as stream:
+                received.update(json.loads(stream.readline()))
+                conn.sendall(b'{"result":{"running":true,"enabled":false}}\n')
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    provider = object.__new__(OpenRCProvider)
+    provider.socket_path = path
+    provider.available_services = {"k2-hardware-bus": {}}
+    provider.server = Mock(error=lambda message, status=400: RuntimeError(message))
+    provider.server.get_event_loop.return_value.run_in_thread = AsyncMock(
+        side_effect=lambda f, *args: f(*args))
+    provider._update_service_status = AsyncMock()
+    machine = object.__new__(Machine)
+    machine.moonraker_service_info = {"unit_name": "k2-moonraker"}
+    machine.sys_provider = provider
+    machine.server = provider.server
+    request = Mock()
+    request.get_str.return_value = "k2-hardware-bus"
+    request.get_endpoint.return_value = "/machine/services/restart"
+    try:
+        assert asyncio.run(machine._handle_service_request(request)) == "ok"
+    finally:
+        thread.join(timeout=2)
+    assert received == {
+        "version": 1, "method": "service.set",
+        "params": {"id": "k2-hardware-bus", "action": "restart"},
+    }
+    provider._update_service_status.assert_awaited_once_with(0)
