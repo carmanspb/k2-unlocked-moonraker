@@ -1024,7 +1024,12 @@ class OpenRCProvider(BaseProvider):
         request = json.dumps({"version": 1, "method": method,
                               "params": params}).encode() + b"\n"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(10.)
+            # The paired Hardware Bus/Klipper OpenRC sequence can execute
+            # multiple bounded service commands. Match the existing K2
+            # System request deadline rather than abandoning it early.
+            paired = (method == "service.set"
+                      and params.get("id") in ("k2-hardware-bus", "k2-klipper"))
+            conn.settimeout(46. if paired else 10.)
             conn.connect(self.socket_path)
             conn.sendall(request)
             with conn.makefile("rb") as response:
